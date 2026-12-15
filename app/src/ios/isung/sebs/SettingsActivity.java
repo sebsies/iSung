@@ -48,7 +48,6 @@ public final class SettingsActivity extends Activity {
 
     private Ui ui;
     private int WHITE, GREY, GREEN, RED;  // the palette (Ui), under the names the code reads
-    static final String SITE = "https://idroid.run";
     static final String SOURCE = "https://github.com/" + UpdateCheck.REPO;
 
     private Page page = Page.MAIN;
@@ -62,7 +61,7 @@ public final class SettingsActivity extends Activity {
     private TextView back, title;
     private LinearLayout body;
     private ScrollView scroll;
-    private TextView updateDetail, logsDetail, desktopDetail, macTouchDetail;
+    private TextView logsDetail, desktopDetail, macTouchDetail;
     private final BootDiagnostics diagnostics = new BootDiagnostics();
     private AlertDialog crashes;
     private static final int REQUEST_LAN = 37;
@@ -135,7 +134,7 @@ public final class SettingsActivity extends Activity {
         if (crashes != null) crashes.dismiss();
         super.onStop();
     }
-    private boolean checking, collecting, shuttingDown;
+    private boolean collecting, shuttingDown;
 
     @Override
     protected void onActivityResult(int request, int result, android.content.Intent data) {
@@ -232,7 +231,7 @@ public final class SettingsActivity extends Activity {
 
     private void render() {
         body.removeAllViews();
-        updateDetail = logsDetail = desktopDetail = macTouchDetail = null;
+        logsDetail = desktopDetail = macTouchDetail = null;
         switch (page) {
             case MAIN: main(); break;
             case ABOUT: about(); break;
@@ -273,16 +272,7 @@ public final class SettingsActivity extends Activity {
 
     private void main() {
         title.setText(R.string.settings_title);
-        LinearLayout g = group(null);
-        updateDetail = row(g, getString(R.string.settings_update), getString(R.string.settings_version, version()), v -> checkUpdate());
-        if (checking) updateDetail.setText(R.string.update_checking);
-        ui.switchRow(g, getString(R.string.settings_beta), getString(R.string.settings_beta_detail), UpdateCheck.beta(this),
-                (button, checked) -> {
-                    UpdateCheck.setBeta(this, checked);
-                    if (checked) button.post(this::checkUpdate);  // what turning it on is for
-                });
-        ui.footer(g, getString(R.string.settings_beta_note));
-        g = group(getString(R.string.settings_device));
+        LinearLayout g = group(getString(R.string.settings_device));
         Device current = Device.current(this);
         for (Device d : Device.listed()) {
             boolean now = d == current;
@@ -1376,7 +1366,7 @@ public final class SettingsActivity extends Activity {
         ImageView icon = new ImageView(this);
         icon.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
         head.addView(icon, new LinearLayout.LayoutParams(dp(88), dp(88)));
-        TextView name = label(head, "iDroid", 24, WHITE);
+        TextView name = label(head, "iSung", 24, WHITE);
         name.setTypeface(Typeface.DEFAULT_BOLD);
         name.setPadding(0, dp(10), 0, 0);
         name.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -1385,7 +1375,6 @@ public final class SettingsActivity extends Activity {
 
         paragraph(getString(R.string.about_body));
         LinearLayout g = group(null);
-        row(g, getString(R.string.about_site), "idroid.run", v -> UpdateCheck.open(this, SITE));
         row(g, getString(R.string.about_source), "github.com/" + UpdateCheck.REPO, v -> UpdateCheck.open(this, SOURCE));
         row(g, getString(R.string.about_releases), null, v -> UpdateCheck.open(this, SOURCE + "/releases"));
         paragraph(getString(R.string.about_firmware));
@@ -1445,32 +1434,6 @@ public final class SettingsActivity extends Activity {
     }
 
     // ---- what the rows do ----
-
-    private void checkUpdate() {
-        if (checking) return;
-        checking = true;
-        if (updateDetail != null) {
-            updateDetail.setText(R.string.update_checking);
-            updateDetail.setTextColor(GREY);
-        }
-        UpdateCheck.check(this, (newer, error) -> {
-            checking = false;
-            if (isFinishing() || isDestroyed()) return;
-            if (updateDetail != null) {
-                if (error != null) {
-                    updateDetail.setText(getString(R.string.update_failed, error));
-                    updateDetail.setTextColor(RED);
-                } else if (newer == null) {
-                    updateDetail.setText(getString(R.string.update_latest, version()));
-                    updateDetail.setTextColor(GREEN);
-                } else {
-                    updateDetail.setText(getString(R.string.update_available, newer.version));
-                    updateDetail.setTextColor(GREEN);
-                }
-            }
-            if (newer != null) UpdateCheck.offer(this, newer, false);
-        });
-    }
 
     /** Read only when opened. No archive, saved history or share intent. */
     private void showCrashes() {
@@ -1547,7 +1510,7 @@ public final class SettingsActivity extends Activity {
     /** This device and app, as a Markdown list: the logs' device.txt. */
     static String device(android.content.Context c) {
         StringBuilder s = new StringBuilder();
-        s.append("- iDroid: ").append(UpdateCheck.currentVersion(c)).append('\n');
+        s.append("- iSung: ").append(UpdateCheck.currentVersion(c)).append('\n');
         s.append("- Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
                 .append(" (").append(Build.DEVICE).append(")\n");
         if (Build.VERSION.SDK_INT >= 31) s.append("- SoC: ").append(Build.SOC_MANUFACTURER).append(' ').append(Build.SOC_MODEL).append('\n');

@@ -259,7 +259,6 @@ public final class MainActivity extends Activity {
             bootHelp = new BootHelp(this);
         }
         if (savedInstanceState == null) handleQuickActions(getIntent());
-        UpdateCheck.onLaunch(this);  // a newer release on GitHub: offered in a dialog
     }
 
     @Override

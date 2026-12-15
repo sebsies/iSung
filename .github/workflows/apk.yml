@@ -322,12 +322,12 @@ jobs:
         id: apk
         run: |
           if ! git describe --tags --match 'v[0-9]*' >/dev/null 2>&1; then
-            export VERSION_NAME="0.1-$(git rev-list --count HEAD)-g$(git rev-parse --short HEAD)"
+            export VERSION_NAME="0.1.0 alpha"
           fi
           scripts/build-apk.sh | tee build/apk.log
           # Every part is in it: build-apk.sh only warns about a missing one.
           if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
-          echo "version=$(sed -n 's/^build-apk.sh: version \([^ ]*\) .*/\1/p' build/apk.log)" >> "$GITHUB_OUTPUT"
+          echo "version=$(sed -n 's/^build-apk.sh: version \(.*\) ([0-9]*)$/\1/p' build/apk.log)" >> "$GITHUB_OUTPUT"
           NAME=iSung-${GITHUB_REF_NAME//\//-}
           [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iSung-$(git rev-parse --short HEAD)
           mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"
