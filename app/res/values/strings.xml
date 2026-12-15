@@ -300,6 +300,8 @@
     <string name="update_failed">Could not check: %1$s</string>
 
     <string name="diag_title">Boot and display diagnostics</string>
+    <string name="settings_gpu_verbose">Verbose GPU logging</string>
+    <string name="settings_gpu_verbose_detail">Record per-second GPU counters (off by default for smoother frames; applies on next boot)</string>
     <string name="boot_preparing">Preparing iOS · %1$d s</string>
     <string name="boot_panel">Waiting for the panel · %1$d s</string>
     <string name="boot_frame">Waiting for a picture · %1$d s</string>

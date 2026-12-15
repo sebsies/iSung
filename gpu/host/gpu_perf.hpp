@@ -55,11 +55,13 @@ struct GpuPolicy {
   std::vector<int> cpus;
 };
 
-// The plan a CPU's policies and the CPUs that may run give: the performance cores, and one line
-// saying how they were read, for the log.
+// The plan a CPU's policies and the CPUs that may run give: the performance cores, background
+// cores for shader compilers, and one line saying how they were read, for the log.
 struct GpuPlan {
   bool has_p_cores = false;
+  bool has_bg_cores = false;
   std::vector<int> cpus;
+  std::vector<int> bg_cpus;
   long min_khz = 0;
   long max_khz = 0;
   std::string why;
@@ -151,20 +153,24 @@ inline GpuPlan gpu_plan(const std::vector<GpuPolicy>& policies, const std::vecto
     plan.why = line;
     return plan;
   }
-  // The efficiency clusters are the ones within a twentieth of the slowest: what is left are the
-  // performance cores. (A twentieth keeps a cluster that is merely a slower bin of the same core,
-  // as this CPU's 2.8 GHz A720s are against its 3.0, in the P set, and takes only a cluster clearly
-  // apart from the rest out.) The slowest cluster that may run is always one of them, so the P set
-  // is never every CPU that may run.
-  std::unordered_set<int> p_set;
+  // The slowest cluster(s) within a twentieth of min_khz hold background work (such as shader
+  // compilation) off any faster Prime/Performance cores; the rest form the P set.
+  std::unordered_set<int> p_set, bg_set;
   for (const GpuPolicy& p : live) {
-    if (p.max_khz <= min_khz + min_khz / 20) continue;
+    if (p.max_khz <= min_khz + min_khz / 20) {
+      for (int c : p.cpus) bg_set.insert(c);
+      continue;
+    }
     for (int c : p.cpus) p_set.insert(c);
   }
-  // Fewer than four: the display relay, the window thread, the submissions and their completions
-  // wake together, and a set of two or three would have them wait for each other. (With the
-  // efficiency clusters offline, the P set is whatever one fast cluster is left: a phone whose
-  // clusters of low speeds have been taken away has no P cores to place onto.)
+  if (!p_set.empty() && bg_set.size() >= 2) {
+    plan.bg_cpus.assign(bg_set.begin(), bg_set.end());
+    std::sort(plan.bg_cpus.begin(), plan.bg_cpus.end());
+    plan.has_bg_cores = true;
+  }
+  // Fewer than four P cores (e.g. 2+6 Snapdragon 8 Elite with 2 Prime + 6 Performance): do not
+  // pin frame threads into fewer than four cores, while still keeping plan.bg_cpus so background
+  // shader compiles stay isolated from the Prime cores.
   if (p_set.size() < 4) {
     snprintf(line, sizeof line, "none (the P set is %zu of %zu CPUs: fewer than four)", p_set.size(),
              total);
@@ -214,6 +220,8 @@ class GpuPerf {
   // Whether a placement is planned at all (the P set from init).
   bool has_p_cores() const { return plan_.has_p_cores; }
   const std::vector<int>& p_cpus() const { return plan_.cpus; }
+  bool has_bg_cores() const { return plan_.has_bg_cores; }
+  const std::vector<int>& bg_cpus() const { return plan_.bg_cpus; }
 
   // Which of a placement's two calls a thread refused, and with what errno.
   struct Refusal {
@@ -241,9 +249,34 @@ class GpuPerf {
     return !r.refused;
   }
 
-  // Each thread of this process whose work is a frame's. QueueCreate bursts call this often: a
-  // full scan waits 500 ms after the last (the first always scans), and a thread it has placed is
-  // not placed again unless its TID now names another thread.
+  // Keeps shader compile workers at low priority (+10) and, on heterogeneous SoCs (including 2+6
+  // all-big layouts), off the fastest Prime/Performance cluster so compiles do not preempt frame
+  // threads.
+  bool deprioritize_tid(int32_t tid, Refusal* refused = nullptr) {
+    Refusal r;
+    if (seams_.set_nice(tid, 10) != 0) {
+      r.refused = true;
+      r.error = errno;
+    }
+    if (plan_.has_bg_cores && seams_.set_cpus(tid, plan_.bg_cpus) != 0) {
+      r.refused = true;
+      r.affinity = true;
+      r.error = errno;
+    }
+    if (refused) *refused = r;
+    return !r.refused;
+  }
+
+  // Places one newly started/named thread immediately without waiting for the 500 ms /proc scan.
+  void place_thread(int32_t tid, const std::string& comm) {
+    std::lock_guard<std::mutex> hold(lock_);
+    plan_locked();
+    place_thread_locked(tid, comm);
+  }
+
+  // Each thread of this process whose work is a frame's or a shader compiler's. QueueCreate
+  // bursts call this often: a full scan waits 500 ms after the last (the first always scans),
+  // and a thread it has placed is not placed again unless its TID now names another thread.
   void apply_placement() {
     std::lock_guard<std::mutex> hold(lock_);
     plan_locked();
@@ -255,25 +288,7 @@ class GpuPerf {
     std::unordered_set<int32_t> live;
     for (const Thread& t : seams_.threads()) {
       live.insert(t.tid);
-      if (!is_frame_thread(t.comm)) continue;
-      auto it = boosted_.find(t.tid);
-      if (it != boosted_.end() && it->second == t.comm) continue;
-      Refusal refused;
-      if (boost_tid(t.tid, -8, true, &refused)) {
-        boosted_[t.tid] = t.comm;
-      } else if (refused.refused) {
-        // Once or twice only: a refusal is what a restricted process does every time, and the
-        // scan that would repeat it runs every 500 ms. The two calls count their refusals apart,
-        // so a thread whose render priority its process's ceiling refuses does not spend the
-        // lines the affinity's refusal needs.
-        int& seen = refused.affinity ? affinity_refusals_ : nice_refusals_;
-        if (seen < 3) {
-          ++seen;
-          say_("the CPU placement: %s for %s (%d) on tid %d was refused; the next scan tries it again",
-               refused.affinity ? "the affinity" : "the render priority", t.comm.c_str(),
-               refused.error, static_cast<int>(t.tid));
-        }
-      }
+      place_thread_locked(t.tid, t.comm);
     }
     for (auto it = boosted_.begin(); it != boosted_.end();)
       if (live.count(it->first)) ++it; else it = boosted_.erase(it);
@@ -287,10 +302,35 @@ class GpuPerf {
            kind == FrameHint::ThreadKind::kVgpu || comm.compare(0, 11, "gpu-client-") == 0;
   }
 
+  static bool is_compile_thread(const std::string& comm) {
+    return FrameHint::is_compile_thread(comm.c_str());
+  }
+
   const GpuPlan& plan() const { return plan_; }
 
  private:
-  // The plan, once, and its one line of log: init and the first scan both come through here, so
+  void place_thread_locked(int32_t tid, const std::string& comm) {
+    const bool frame = is_frame_thread(comm);
+    const bool compile = !frame && is_compile_thread(comm);
+    if (!frame && !compile) return;
+    auto it = boosted_.find(tid);
+    if (it != boosted_.end() && it->second == comm) return;
+    Refusal refused;
+    const bool ok = frame ? boost_tid(tid, -8, true, &refused) : deprioritize_tid(tid, &refused);
+    if (ok) {
+      boosted_[tid] = comm;
+    } else if (refused.refused) {
+      int& seen = refused.affinity ? affinity_refusals_ : nice_refusals_;
+      if (seen < 3) {
+        ++seen;
+        say_("the CPU placement: %s for %s (%d) on tid %d was refused; the next scan tries it again",
+             refused.affinity ? "the affinity" : (frame ? "the render priority" : "the compile priority"),
+             comm.c_str(), refused.error, static_cast<int>(tid));
+      }
+    }
+  }
+
+  // The plan, once, and its lines of log: init and the first scan both come through here, so
   // a host that never calls init still says which case it is in.
   void plan_locked() {
     if (planned_) return;
@@ -298,11 +338,15 @@ class GpuPerf {
     plan_ = gpu_plan(seams_.policies(), seams_.allowed());
     if (!plan_.has_p_cores) {
       say_("the CPU placement: %s", plan_.why.c_str());
-      return;
+    } else {
+      std::string cpus = format_cpus(plan_.cpus);
+      say_("the CPU placement: %s; the frame threads get nice -8 on cpu %s", plan_.why.c_str(),
+           cpus.c_str());
     }
-    std::string cpus = format_cpus(plan_.cpus);
-    say_("the CPU placement: %s; the frame threads get nice -8 on cpu %s", plan_.why.c_str(),
-         cpus.c_str());
+    if (plan_.has_bg_cores) {
+      std::string bg = format_cpus(plan_.bg_cpus);
+      say_("the CPU placement: shader compile threads get nice +10 on cpu %s", bg.c_str());
+    }
   }
 
   void defaults() {

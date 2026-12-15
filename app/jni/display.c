@@ -118,16 +118,37 @@ static int32_t transform_for_quarter_turns(int q) {
 // Android ADPF (API 33+ / 35+): resolved dynamically so this library still loads on Android 10+.
 typedef struct APerformanceHintManager APerformanceHintManager;
 typedef struct APerformanceHintSession APerformanceHintSession;
+typedef struct ASessionCreationConfig ASessionCreationConfig;
+enum {
+  kPerfHintSessions = 0,
+  kPerfHintSurfaceBinding = 2,
+  kPerfHintGraphicsPipeline = 3,
+};
 static APerformanceHintManager* (*g_hint_mgr)(void);
 static APerformanceHintSession* (*g_hint_create)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
 static int (*g_hint_update_target)(APerformanceHintSession*, int64_t);
 static int (*g_hint_report_work)(APerformanceHintSession*, int64_t);
 static int (*g_hint_notify_workload)(APerformanceHintSession*, bool, bool, const char*);
+static int (*g_hint_notify_spike)(APerformanceHintSession*, bool, bool, const char*);
+static void (*g_hint_close)(APerformanceHintSession*);
+static bool (*g_hint_feature_supported)(int32_t);
+static int64_t (*g_hint_preferred_rate)(APerformanceHintManager*);
+static ASessionCreationConfig* (*g_hint_cfg_create)(void);
+static void (*g_hint_cfg_release)(ASessionCreationConfig*);
+static void (*g_hint_cfg_set_tids)(ASessionCreationConfig*, const pid_t*, size_t);
+static void (*g_hint_cfg_set_target)(ASessionCreationConfig*, int64_t);
+static void (*g_hint_cfg_set_gp)(ASessionCreationConfig*, bool);
+static void (*g_hint_cfg_set_surfaces)(ASessionCreationConfig*, ANativeWindow**, size_t, ASurfaceControl**, size_t);
+static int (*g_hint_create_using_cfg)(APerformanceHintManager*, ASessionCreationConfig*, APerformanceHintSession**);
+static int (*g_hint_set_surfaces)(APerformanceHintSession*, ANativeWindow**, size_t, ASurfaceControl**, size_t);
 static APerformanceHintSession* g_hint_session;
 static int64_t g_hint_target_ns = 8333333LL;  // 120 Hz default until iOS reports its rate (g_lock)
+static int g_hint_surface_dirty;              // guarded by g_lock
 static int64_t g_hint_applied_ns;             // the target the session was told (listener thread)
 static int64_t g_hint_last_report_ns = -1;    // last frame reported (listener thread)
-enum { kHintIdleGapNs = 250000000LL };
+static int64_t g_hint_last_spike_ns = -1;     // last spike hint sent (listener thread)
+static int64_t g_hint_last_dt_ns = -1;        // previous frame duration (listener thread)
+enum { kHintIdleGapNs = 250000000LL, kHintSpikeCooldownNs = 500000000LL };
 
 static int64_t mono_ns(void) {
   struct timespec ts;
@@ -135,7 +156,7 @@ static int64_t mono_ns(void) {
   return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-static void hint_init_for_tid(int32_t tid) {
+static void hint_init_for_tid(int32_t tid) {  // g_lock held
   static int looked;
   if (!looked) {
     looked = 1;
@@ -148,15 +169,65 @@ static void hint_init_for_tid(int32_t tid) {
         dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration");
     g_hint_notify_workload = (int (*)(APerformanceHintSession*, bool, bool, const char*))
         dlsym(RTLD_DEFAULT, "APerformanceHint_notifyWorkloadIncrease");
+    g_hint_notify_spike = (int (*)(APerformanceHintSession*, bool, bool, const char*))
+        dlsym(RTLD_DEFAULT, "APerformanceHint_notifyWorkloadSpike");
+    g_hint_close = (void (*)(APerformanceHintSession*))dlsym(RTLD_DEFAULT, "APerformanceHint_closeSession");
+    g_hint_feature_supported = (bool (*)(int32_t))dlsym(RTLD_DEFAULT, "APerformanceHint_isFeatureSupported");
+    g_hint_preferred_rate =
+        (int64_t (*)(APerformanceHintManager*))dlsym(RTLD_DEFAULT, "APerformanceHint_getPreferredUpdateRateNanos");
+    g_hint_cfg_create = (ASessionCreationConfig* (*)(void))dlsym(RTLD_DEFAULT, "ASessionCreationConfig_create");
+    g_hint_cfg_release = (void (*)(ASessionCreationConfig*))dlsym(RTLD_DEFAULT, "ASessionCreationConfig_release");
+    g_hint_cfg_set_tids =
+        (void (*)(ASessionCreationConfig*, const pid_t*, size_t))dlsym(RTLD_DEFAULT, "ASessionCreationConfig_setTids");
+    g_hint_cfg_set_target = (void (*)(ASessionCreationConfig*, int64_t))
+        dlsym(RTLD_DEFAULT, "ASessionCreationConfig_setTargetWorkDurationNanos");
+    g_hint_cfg_set_gp =
+        (void (*)(ASessionCreationConfig*, bool))dlsym(RTLD_DEFAULT, "ASessionCreationConfig_setGraphicsPipeline");
+    g_hint_cfg_set_surfaces = (void (*)(ASessionCreationConfig*, ANativeWindow**, size_t, ASurfaceControl**, size_t))
+        dlsym(RTLD_DEFAULT, "ASessionCreationConfig_setNativeSurfaces");
+    g_hint_create_using_cfg = (int (*)(APerformanceHintManager*, ASessionCreationConfig*, APerformanceHintSession**))
+        dlsym(RTLD_DEFAULT, "APerformanceHint_createSessionUsingConfig");
+    g_hint_set_surfaces = (int (*)(APerformanceHintSession*, ANativeWindow**, size_t, ASurfaceControl**, size_t))
+        dlsym(RTLD_DEFAULT, "APerformanceHint_setNativeSurfaces");
   }
   if (!g_hint_mgr || !g_hint_create || g_hint_session) return;
+  if (g_hint_feature_supported && !g_hint_feature_supported(kPerfHintSessions)) return;
   APerformanceHintManager* mgr = g_hint_mgr();
   if (!mgr) return;
+  if (g_hint_preferred_rate && g_hint_preferred_rate(mgr) < 0) return;
   int64_t target = g_rate > 10.0f ? (int64_t)(1000000000.0 / g_rate) : g_hint_target_ns;
   g_hint_target_ns = target;
-  g_hint_session = g_hint_create(mgr, &tid, 1, target);
+  int attached = 0;
+  if (g_hint_create_using_cfg && g_hint_cfg_create && g_hint_cfg_release && g_hint_cfg_set_tids &&
+      g_hint_cfg_set_target) {
+    ASessionCreationConfig* cfg = g_hint_cfg_create();
+    if (cfg) {
+      pid_t tids[1] = {tid};
+      g_hint_cfg_set_tids(cfg, tids, 1);
+      g_hint_cfg_set_target(cfg, target);
+      if (g_hint_cfg_set_gp && (!g_hint_feature_supported || g_hint_feature_supported(kPerfHintGraphicsPipeline)))
+        g_hint_cfg_set_gp(cfg, true);
+      if (g_hint_cfg_set_surfaces && g_layer &&
+          (!g_hint_feature_supported || g_hint_feature_supported(kPerfHintSurfaceBinding))) {
+        ASurfaceControl* ctrl = g_layer->control;
+        g_hint_cfg_set_surfaces(cfg, NULL, 0, &ctrl, 1);
+        attached = 1;
+      }
+      APerformanceHintSession* s = NULL;
+      int rc = g_hint_create_using_cfg(mgr, cfg, &s);
+      g_hint_cfg_release(cfg);
+      if (rc == 0 && s) {
+        g_hint_session = s;
+      } else {
+        if (s && g_hint_close) g_hint_close(s);
+        attached = 0;
+      }
+    }
+  }
+  if (!g_hint_session) g_hint_session = g_hint_create(mgr, &tid, 1, target);
   if (g_hint_session) {
     g_hint_applied_ns = target;
+    g_hint_surface_dirty = attached ? 0 : (g_layer != NULL);
     LOGI("display link: ADPF hint session active (target %lld ns)", (long long)target);
   }
 }
@@ -711,9 +782,27 @@ static void serve(int fd) {
       // vectors that reportActualWorkDuration appends to (native/android/performance_hint.cpp),
       // so a setter calling in from the panel's thread would race this one.
       int64_t want;
+      int bind_surface = 0;
+      struct Layer* bind_layer = NULL;
       pthread_mutex_lock(&g_lock);
       want = g_hint_target_ns;
+      if (g_hint_session && g_hint_set_surfaces && g_hint_surface_dirty &&
+          (!g_hint_feature_supported || g_hint_feature_supported(kPerfHintSurfaceBinding))) {
+        g_hint_surface_dirty = 0;
+        bind_surface = 1;
+        bind_layer = g_layer;
+        if (bind_layer) ++bind_layer->holds;
+      }
       pthread_mutex_unlock(&g_lock);
+      if (bind_surface) {
+        ASurfaceControl* ctrl = bind_layer ? bind_layer->control : NULL;
+        g_hint_set_surfaces(g_hint_session, NULL, 0, ctrl ? &ctrl : NULL, ctrl ? 1 : 0);
+        if (bind_layer) {
+          pthread_mutex_lock(&g_lock);
+          layer_drop(bind_layer);
+          pthread_mutex_unlock(&g_lock);
+        }
+      }
       if (g_hint_session && want != g_hint_applied_ns && g_hint_update_target &&
           g_hint_update_target(g_hint_session, want) == 0)
         g_hint_applied_ns = want;
@@ -727,8 +816,14 @@ static void serve(int fd) {
             if (boost > reported) reported = boost;
             if (g_hint_notify_workload)
               g_hint_notify_workload(g_hint_session, true, true, "idroid-display-resume");
+          } else if (g_hint_notify_spike && g_hint_applied_ns > 0 && g_hint_last_dt_ns >= 0 &&
+                     g_hint_last_dt_ns <= g_hint_applied_ns && dt > g_hint_applied_ns * 2 &&
+                     (g_hint_last_spike_ns < 0 || now - g_hint_last_spike_ns >= kHintSpikeCooldownNs)) {
+            g_hint_notify_spike(g_hint_session, true, true, "idroid-display-spike");
+            g_hint_last_spike_ns = now;
           }
           g_hint_last_report_ns = now;
+          g_hint_last_dt_ns = dt;
           g_hint_report_work(g_hint_session, reported);
         }
       }
@@ -987,6 +1082,7 @@ JNIEXPORT void JNICALL Java_ios_isung_sebs_DisplayLink_setSurface(JNIEnv* env, j
     }
     g_rate_set = 0;  // a new layer has no rate yet
   }
+  g_hint_surface_dirty = 1;
   pace(0, 0, 0);
   send_showing();
   if (!g_started) {

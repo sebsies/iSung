@@ -446,6 +446,11 @@ public final class SettingsActivity extends Activity {
         row(g, getString(R.string.exit_title), getString(R.string.exit_detail), v -> ExitReport.preview(this));
         if (Device.current(this).ios())
             row(g, getString(R.string.crashes_title), getString(R.string.crashes_detail), v -> showCrashes());
+        if (Gpu.supportsHost()) {
+            ui.switchRow(g, getString(R.string.settings_gpu_verbose),
+                    getString(R.string.settings_gpu_verbose_detail), Gpu.verboseLog(this),
+                    (button, checked) -> Gpu.setVerboseLog(this, checked));
+        }
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));

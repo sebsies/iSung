@@ -402,6 +402,10 @@ void test_no_plan_no_scan() {
   check(fake.pins.empty(), "and no affinity, a pin to every CPU being none");
 }
 
+std::vector<GpuPolicy> sm8750() {
+  return {{3530000, {0, 1, 2, 3, 4, 5}}, {4470000, {6, 7}}};
+}
+
 void test_frame_thread_names() {
   check(GpuPerf::is_frame_thread("reims-vgpu.wind"), "the window thread");
   check(GpuPerf::is_frame_thread("reims-vgpu.windows"), "Linux's 15-byte truncation of it");
@@ -411,16 +415,74 @@ void test_frame_thread_names() {
   check(GpuPerf::is_frame_thread("gpu-service") && GpuPerf::is_frame_thread("display-link"),
         "the host's service thread and the display relay's");
   for (const char* comm : {"rvg-control", "rvg-refresh", "rvg-ring0-0", "rvg-surfaces-0",
-                           "rvg-lane-0", "rvg-queue-0", "rvg-lane", "rvg-queue\n"}) {
+                           "rvg-lane-0", "rvg-queue-0", "rvg-lane", "rvg-queue\n", "rvg-helper",
+                           "rvg-helper-0"}) {
     check(FrameHint::classify_comm(comm) == FrameHint::ThreadKind::kVgpu, comm);
     check(GpuPerf::is_frame_thread(comm), comm);
   }
-  for (const char* comm : {"rvg-compile-0", "rvg-views-age", "rvg-shape-age", "rvg-queuer"}) {
+  for (const char* comm :
+       {"rvg-compile-0", "rvg-views-age", "rvg-shape-age", "rvg-queuer", "frame-hint-scan"}) {
     check(FrameHint::classify_comm(comm) == FrameHint::ThreadKind::kLibrary, comm);
     check(!GpuPerf::is_frame_thread(comm), comm);
   }
+  check(GpuPerf::is_compile_thread("rvg-compile") && GpuPerf::is_compile_thread("rvg-compile-0"),
+        "shader compile threads identified");
+  check(!GpuPerf::is_compile_thread("reims-vgpu.grap") && !GpuPerf::is_compile_thread("rvg-queue-0"),
+        "non-compile threads not marked compile");
   check(GpuPerf::is_frame_thread("gpu-client-0"), "guest requests are placed");
   check(!GpuPerf::is_frame_thread("gpu-host") && !GpuPerf::is_frame_thread(""), "and nothing else");
+}
+
+void test_sm8750_bg_compile_isolation() {
+  Fake fake;
+  g = &fake;
+  fake.policies = sm8750();
+  fake.allowed = {0, 1, 2, 3, 4, 5, 6, 7};
+  fake.threads = {{101, "reims-vgpu.wind"}, {102, "gpu-service"}, {201, "rvg-compile-0"},
+                  {202, "rvg-compile-1"},   {203, "rvg-compile-2"}, {204, "rvg-compile-3"},
+                  {301, "reims-vgpu.grap"}};
+  GpuPerf perf(seam_say, test_seams());
+  perf.init();
+  check(!perf.has_p_cores(), "SM8750 2+6 skips frame P-core pinning with only two Prime cores");
+  check(perf.has_bg_cores() && joined(perf.bg_cpus()) == "0,1,2,3,4,5",
+        "SM8750 keeps 3.53 GHz cluster as background CPUs for shader compilers");
+  check(logged("shader compile threads get nice +10 on cpu 0-5") == 1,
+        "SM8750 logs shader compile cluster once");
+  perf.apply_placement();
+  check(fake.nices.size() == 6, "places two frame threads and four compile threads");
+  check(fake.nices[0] == std::make_pair(int32_t{101}, -8) &&
+            fake.nices[1] == std::make_pair(int32_t{102}, -8),
+        "SM8750 frame threads get nice -8");
+  for (size_t i = 2; i < 6; ++i)
+    check(fake.nices[i].second == 10, "SM8750 compile thread gets nice +10");
+  check(fake.pins.size() == 4, "only compile threads are pinned on 2+6");
+  for (const auto& pin : fake.pins)
+    check(pin.first >= 201 && pin.first <= 204 && joined(pin.second) == "0,1,2,3,4,5",
+          "compile thread pinned off Prime cores onto 0-5");
+}
+
+void test_place_thread_immediate_and_dedup() {
+  Fake fake;
+  g = &fake;
+  fake.policies = sm8750();
+  fake.allowed = {0, 1, 2, 3, 4, 5, 6, 7};
+  GpuPerf perf(seam_say, test_seams());
+  perf.init();
+  perf.place_thread(501, "gpu-client-0");
+  perf.place_thread(502, "rvg-compile-0");
+  check(fake.scans == 0, "place_thread does not scan /proc");
+  check(fake.nices.size() == 2 && fake.nices[0] == std::make_pair(int32_t{501}, -8) &&
+            fake.nices[1] == std::make_pair(int32_t{502}, 10),
+        "place_thread immediately applies nice for frame and compile threads");
+  check(fake.pins.size() == 1 && fake.pins[0].first == 502 &&
+            joined(fake.pins[0].second) == "0,1,2,3,4,5",
+        "place_thread pins compile thread onto bg cluster immediately");
+  fake.threads = {{501, "gpu-client-0"}, {502, "rvg-compile-0"}, {503, "gpu-client-1"}};
+  fake.now += std::chrono::milliseconds(500);
+  perf.apply_placement();
+  check(fake.scans == 1 && fake.nices.size() == 3 &&
+            fake.nices[2] == std::make_pair(int32_t{503}, -8),
+        "apply_placement deduplicates threads already placed by place_thread");
 }
 
 }  // namespace
@@ -439,6 +501,8 @@ int main() {
   test_scan_without_init();
   test_no_plan_no_scan();
   test_frame_thread_names();
+  test_sm8750_bg_compile_isolation();
+  test_place_thread_immediate_and_dedup();
   printf("%s: %d failure(s)\n", failures ? "FAIL" : "ok", failures);
   return failures != 0;
 }
