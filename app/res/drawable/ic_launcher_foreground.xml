@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- iSung launcher icon foreground: layered One UI frosted/white squircles with geometric "i". -->
+<!-- iSung launcher icon foreground: layered One UI frosted/white squircles with apple emblem. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
@@ -39,29 +39,29 @@
             </gradient>
         </aapt:attr>
     </path>
-    <!-- Geometric "i" dot in luminous Galaxy cyan-blue, center (57, 47.2), r = 3.85 -->
-    <path android:pathData="M53.15,47.2A3.85,3.85 0 1 0 60.85,47.2A3.85,3.85 0 1 0 53.15,47.2Z">
+    <!-- Leaf in luminous Galaxy cyan-blue -->
+    <path android:pathData="M56.77,49.11C57.91,46.38 60.88,45.01 63.16,45.46C62.36,47.97 59.74,50.02 56.77,49.11Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="linear"
-                android:startX="53.15"
-                android:startY="43.35"
-                android:endX="60.85"
-                android:endY="51.05">
+                android:startX="56.77"
+                android:startY="45.01"
+                android:endX="63.16"
+                android:endY="50.02">
                 <item android:offset="0.0" android:color="#2AC6FF" />
                 <item android:offset="1.0" android:color="#1674FA" />
             </gradient>
         </aapt:attr>
     </path>
-    <!-- Geometric "i" stem as a rounded pill in Samsung royal blue, x=53.4..60.6, y=54.5..69.5 -->
-    <path android:pathData="M57,54.5A3.6,3.6 0 0 1 60.6,58.1L60.6,65.9A3.6,3.6 0 0 1 53.4,65.9L53.4,58.1A3.6,3.6 0 0 1 57,54.5Z">
+    <!-- Apple silhouette in Samsung royal blue -->
+    <path android:pathData="M57,52.99C55.4,52.99 54.49,50.02 51.53,50.02C47.88,50.02 45.6,53.67 45.6,58.46C45.6,63.93 48.79,70.54 52.44,70.54C54.04,70.54 55.4,69.63 57,69.63C58.6,69.63 59.96,70.54 61.56,70.54C64.36,70.54 66.89,66.64 67.92,62.36A4.33,4.33 0 0 1 67.95,55C67.12,52.02 65.17,50.02 62.47,50.02C59.51,50.02 58.6,52.99 57,52.99Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="linear"
-                android:startX="53.4"
-                android:startY="54.5"
-                android:endX="60.6"
-                android:endY="69.5">
+                android:startX="45.6"
+                android:startY="50.02"
+                android:endX="68.4"
+                android:endY="70.54">
                 <item android:offset="0.0" android:color="#1E78FF" />
                 <item android:offset="1.0" android:color="#0D43BA" />
             </gradient>

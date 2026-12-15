@@ -22,11 +22,11 @@
       <stop offset="0%" stop-color="#FFFFFF" />
       <stop offset="100%" stop-color="#E6F0FF" />
     </linearGradient>
-    <linearGradient id="dot-grad" x1="53.15" y1="43.35" x2="60.85" y2="51.05" gradientUnits="userSpaceOnUse">
+    <linearGradient id="leaf-grad" x1="56.77" y1="45.01" x2="63.16" y2="50.02" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#2AC6FF" />
       <stop offset="100%" stop-color="#1674FA" />
     </linearGradient>
-    <linearGradient id="stem-grad" x1="53.4" y1="54.5" x2="60.6" y2="69.5" gradientUnits="userSpaceOnUse">
+    <linearGradient id="apple-grad" x1="45.6" y1="50.02" x2="68.4" y2="70.54" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#1E78FF" />
       <stop offset="100%" stop-color="#0D43BA" />
     </linearGradient>
@@ -37,7 +37,7 @@
     <path d="M49.5,31 C64.67,31 68,34.33 68,49.5 C68,64.67 64.67,68 49.5,68 C34.33,68 31,64.67 31,49.5 C31,34.33 34.33,31 49.5,31 Z" fill="url(#back-card)" />
     <path d="M57.5,39.8 C73.49,39.8 77,43.31 77,59.3 C77,75.29 73.49,78.8 57.5,78.8 C41.51,78.8 38,75.29 38,59.3 C38,43.31 41.51,39.8 57.5,39.8 Z" fill="#051E66" fill-opacity="0.18" />
     <path d="M57,38 C72.99,38 76.5,41.51 76.5,57.5 C76.5,73.49 72.99,77 57,77 C41.01,77 37.5,73.49 37.5,57.5 C37.5,41.51 41.01,38 57,38 Z" fill="url(#front-card)" />
-    <circle cx="57" cy="47.2" r="3.85" fill="url(#dot-grad)" />
-    <path d="M57,54.5 A3.6,3.6 0 0 1 60.6,58.1 L60.6,65.9 A3.6,3.6 0 0 1 53.4,65.9 L53.4,58.1 A3.6,3.6 0 0 1 57,54.5 Z" fill="url(#stem-grad)" />
+    <path d="M56.77,49.11 C57.91,46.38 60.88,45.01 63.16,45.46 C62.36,47.97 59.74,50.02 56.77,49.11 Z" fill="url(#leaf-grad)" />
+    <path d="M57,52.99 C55.4,52.99 54.49,50.02 51.53,50.02 C47.88,50.02 45.6,53.67 45.6,58.46 C45.6,63.93 48.79,70.54 52.44,70.54 C54.04,70.54 55.4,69.63 57,69.63 C58.6,69.63 59.96,70.54 61.56,70.54 C64.36,70.54 66.89,66.64 67.92,62.36 A4.33,4.33 0 0 1 67.95,55 C67.12,52.02 65.17,50.02 62.47,50.02 C59.51,50.02 58.6,52.99 57,52.99 Z" fill="url(#apple-grad)" />
   </g>
 </svg>
