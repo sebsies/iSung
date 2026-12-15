@@ -4,8 +4,10 @@
     <string name="hub_tagline">If Sam won\'t sing, \"i\" will.</string>
     <string name="hub_status_running">Running in background</string>
     <string name="hub_status_ready">Ready to launch</string>
+    <string name="hub_status_setup">Setup required</string>
     <string name="hub_launch">Launch %1$s</string>
     <string name="hub_resume">Resume %1$s</string>
+    <string name="hub_setup_action">Set up %1$s</string>
     <string name="hub_restart">Restart</string>
     <string name="hub_shutdown">Shut down</string>
     <string name="hub_shutdown_confirm_title">Shut down %1$s?</string>

@@ -12,7 +12,6 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.hardware.display.DisplayManager;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.TypedValue;
@@ -38,7 +37,6 @@ public final class HomeActivity extends Activity {
     static final String PREFS = "isung_hub";
     static final String KEY_AUTO_LAUNCH = "auto_launch";
     static final String EXTRA_STAY = "dev.idroid.panel.STAY_ON_HUB";
-    private static final int REQ_PICK_IPA = 1001;
 
     private Ui ui;
     private SharedPreferences hubPrefs;
@@ -56,16 +54,12 @@ public final class HomeActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (Setup.needed(this)) {
-            startActivity(new Intent(this, SetupActivity.class));
-            finish();
-            return;
-        }
+        WindowBrightness.apply(this);
         hubPrefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         panelPrefs = getSharedPreferences("panel", MODE_PRIVATE);
 
         boolean stay = getIntent().getBooleanExtra(EXTRA_STAY, false);
-        if (!stay && hubPrefs.getBoolean(KEY_AUTO_LAUNCH, false)) {
+        if (!stay && !Setup.needed(this) && hubPrefs.getBoolean(KEY_AUTO_LAUNCH, false)) {
             launchGuest();
             finish();
             return;
@@ -78,11 +72,6 @@ public final class HomeActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (Setup.needed(this)) {
-            startActivity(new Intent(this, SetupActivity.class));
-            finish();
-            return;
-        }
         refreshState();
     }
 
@@ -90,6 +79,7 @@ public final class HomeActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(ui.bg);
         scroll.setFillViewport(true);
+        scroll.setFitsSystemWindows(true);
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -250,20 +240,25 @@ public final class HomeActivity extends Activity {
     private void refreshState() {
         if (primaryAction == null) return;
         Device d = Device.current(this);
-        boolean running = Kernel.isRunning();
+        boolean needsSetup = Setup.needed(this);
+        boolean running = !needsSetup && Kernel.isRunning();
 
         deviceTitle.setText(d.name);
         deviceSubtitle.setText(d.system + " " + d.version + " (" + d.build + ")");
 
         GradientDrawable dot = new GradientDrawable();
         dot.setShape(GradientDrawable.OVAL);
-        dot.setColor(running ? ui.ok : ui.accent);
+        dot.setColor(needsSetup ? ui.warn : (running ? ui.ok : ui.accent));
         statusDot.setBackground(dot);
 
-        statusText.setText(running ? R.string.hub_status_running : R.string.hub_status_ready);
-        statusText.setTextColor(running ? ui.ok : ui.accent);
+        statusText.setText(needsSetup ? R.string.hub_status_setup
+                : (running ? R.string.hub_status_running : R.string.hub_status_ready));
+        statusText.setTextColor(needsSetup ? ui.warn : (running ? ui.ok : ui.accent));
 
-        primaryAction.setText(getString(running ? R.string.hub_resume : R.string.hub_launch, d.system));
+        primaryAction.setText(getString(
+                needsSetup ? R.string.hub_setup_action
+                        : (running ? R.string.hub_resume : R.string.hub_launch),
+                d.system));
         runningActionsRow.setVisibility(running ? View.VISIBLE : View.GONE);
 
         autoLaunchSwitch.setChecked(hubPrefs.getBoolean(KEY_AUTO_LAUNCH, false));
@@ -271,7 +266,11 @@ public final class HomeActivity extends Activity {
     }
 
     private void launchGuest() {
-        startActivity(new Intent(this, MainActivity.class));
+        if (Setup.needed(this)) {
+            startActivity(new Intent(this, SetupActivity.class));
+        } else {
+            startActivity(new Intent(this, MainActivity.class));
+        }
     }
 
     private void openSettings() {
@@ -279,27 +278,13 @@ public final class HomeActivity extends Activity {
     }
 
     private void pickIpa() {
-        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        pick.addCategory(Intent.CATEGORY_OPENABLE);
-        pick.setType("*/*");
-        try {
-            startActivityForResult(pick, REQ_PICK_IPA);
-        } catch (RuntimeException e) {
-            Toast.makeText(this, e.getMessage(), Toast.LENGTH_SHORT).show();
-        }
+        InstallActivity.pick(this);
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_PICK_IPA && resultCode == RESULT_OK && data != null && data.getData() != null) {
-            Uri uri = data.getData();
-            Intent install = new Intent(this, InstallActivity.class);
-            install.setAction(Intent.ACTION_VIEW);
-            install.setData(uri);
-            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(install);
-        }
+        InstallActivity.picked(this, requestCode, resultCode, data);
     }
 
     private void doRestart() {
