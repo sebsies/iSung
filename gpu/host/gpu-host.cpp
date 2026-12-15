@@ -1907,12 +1907,17 @@ class Host {
       }
       case kRgfxAccelMethodSurfaceRetire: {
         if (n_in != 2) return kIOReturnBadArgument;
+        bool retired = false;
         std::lock_guard<std::mutex> hold(surface_lock_);
-        for (auto& [id, b] : surfaces_)
-          b.writes.erase(std::remove_if(b.writes.begin(), b.writes.end(),
-                                        [&](const auto& w) { return w.first == in[0] && w.second <= in[1]; }),
-                         b.writes.end());
-        surface_changed_.notify_all();
+        for (auto& [id, b] : surfaces_) {
+          const auto it = std::remove_if(b.writes.begin(), b.writes.end(),
+                                         [&](const auto& w) { return w.first == in[0] && w.second <= in[1]; });
+          if (it != b.writes.end()) {
+            b.writes.erase(it, b.writes.end());
+            retired = true;
+          }
+        }
+        if (retired) surface_changed_.notify_all();
         return kIOReturnSuccess;
       }
       default:

@@ -22,6 +22,7 @@
 #include <jni.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -121,9 +122,12 @@ static APerformanceHintManager* (*g_hint_mgr)(void);
 static APerformanceHintSession* (*g_hint_create)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
 static int (*g_hint_update_target)(APerformanceHintSession*, int64_t);
 static int (*g_hint_report_work)(APerformanceHintSession*, int64_t);
+static int (*g_hint_notify_workload)(APerformanceHintSession*, bool, bool, const char*);
 static APerformanceHintSession* g_hint_session;
 static int64_t g_hint_target_ns = 8333333LL;  // 120 Hz default until iOS reports its rate (g_lock)
 static int64_t g_hint_applied_ns;             // the target the session was told (listener thread)
+static int64_t g_hint_last_report_ns = -1;    // last frame reported (listener thread)
+enum { kHintIdleGapNs = 250000000LL };
 
 static int64_t mono_ns(void) {
   struct timespec ts;
@@ -142,6 +146,8 @@ static void hint_init_for_tid(int32_t tid) {
         dlsym(RTLD_DEFAULT, "APerformanceHint_updateTargetWorkDuration");
     g_hint_report_work = (int (*)(APerformanceHintSession*, int64_t))
         dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration");
+    g_hint_notify_workload = (int (*)(APerformanceHintSession*, bool, bool, const char*))
+        dlsym(RTLD_DEFAULT, "APerformanceHint_notifyWorkloadIncrease");
   }
   if (!g_hint_mgr || !g_hint_create || g_hint_session) return;
   APerformanceHintManager* mgr = g_hint_mgr();
@@ -155,8 +161,6 @@ static void hint_init_for_tid(int32_t tid) {
   }
 }
 
-// This revision uses the Android 13+ work-duration session API and omits the
-// Android 16 workload-increase hint (APerformanceHint_notifyWorkloadIncrease).
 // The layer's frame rate goes with the next transaction where it changed (g_lock held).
 // Prefer Android 12's ASurfaceTransaction_setFrameRateWithChangeStrategy so the panel holds
 // iOS's rate (e.g. 120 Hz) even when the picture stands still; fall back to Android 11's call.
@@ -545,6 +549,11 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     SetBufferWithRelease set = buffer_release_api();
     if (set) {
       struct FrameRelease* frame = malloc(sizeof *frame);
+      if (!frame) {
+        ASurfaceTransaction_delete(t);
+        release_frame(g_generation, seq, fence, (flags & kDisplayReleaseFences) != 0);
+        return;
+      }
       *frame = (struct FrameRelease){.generation = g_generation, .seq = seq,
                                      .forward_fence = (flags & kDisplayReleaseFences) != 0};
       set(t, g_layer->control, buffer, fence, frame, on_buffer_release);
@@ -560,12 +569,16 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     } else {
       ASurfaceTransaction_setBuffer(t, g_layer->control, buffer, fence);
       struct Shown* shown = calloc(1, sizeof *shown);
-      shown->generation = g_generation;
-      shown->replaced = g_on_screen;
-      shown->replaced_seq = g_on_screen_seq;
-      shown->layer = g_layer;
-      ++g_layer->holds;
-      ASurfaceTransaction_setOnComplete(t, shown, on_complete);
+      if (shown) {
+        shown->generation = g_generation;
+        shown->replaced = g_on_screen;
+        shown->replaced_seq = g_on_screen_seq;
+        shown->layer = g_layer;
+        ++g_layer->holds;
+        ASurfaceTransaction_setOnComplete(t, shown, on_complete);
+      } else if (g_on_screen) {
+        release_frame(g_generation, g_on_screen_seq, -1, 0);
+      }
     }
     ASurfaceTransaction_setBufferTransparency(t, g_layer->control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
     ASurfaceTransaction_setBufferDataSpace(t, g_layer->control, ADATASPACE_SRGB);
@@ -705,8 +718,19 @@ static void serve(int fd) {
           g_hint_update_target(g_hint_session, want) == 0)
         g_hint_applied_ns = want;
       if (g_hint_session && g_hint_report_work) {
-        int64_t dt = mono_ns() - t0;
-        if (dt > 0) g_hint_report_work(g_hint_session, dt);
+        int64_t now = mono_ns();
+        int64_t dt = now - t0;
+        if (dt > 0) {
+          int64_t reported = dt;
+          if (g_hint_last_report_ns >= 0 && now - g_hint_last_report_ns > kHintIdleGapNs) {
+            int64_t boost = g_hint_applied_ns > 0 ? g_hint_applied_ns * 2 : dt;
+            if (boost > reported) reported = boost;
+            if (g_hint_notify_workload)
+              g_hint_notify_workload(g_hint_session, true, true, "idroid-display-resume");
+          }
+          g_hint_last_report_ns = now;
+          g_hint_report_work(g_hint_session, reported);
+        }
       }
       if (resized) tell_java(g_on_frame_size);
     } else {
@@ -746,8 +770,9 @@ static void serve(int fd) {
 }
 
 // Pins the calling thread to the performance clusters (every cpufreq policy faster than
-// the slowest by 10%), when there are at least four of those CPUs; a homogeneous host is
-// left alone. The mask is intersected with the thread's inherited affinity.
+// the slowest by 5%), when there are at least two of those CPUs (covering 2+6 all-big SoCs
+// such as Snapdragon 8 Elite, since listen_main is a single low-latency thread); a homogeneous
+// host is left alone. The mask is intersected with the thread's inherited affinity.
 static void pin_to_perf_cores(void) {
   struct { long khz; cpu_set_t mask; } pols[16];
   int npol = 0;
@@ -796,7 +821,7 @@ static void pin_to_perf_cores(void) {
   CPU_ZERO(&want);
   for (int i = 0; i < npol; ++i)
     if (pols[i].khz > min_khz + min_khz / 20) CPU_OR(&want, &want, &pols[i].mask);
-  if (CPU_COUNT(&want) < 4) return;
+  if (CPU_COUNT(&want) < 2) return;
   cpu_set_t cur, eff;
   if (sched_getaffinity(0, sizeof cur, &cur) != 0) return;
   CPU_AND(&eff, &want, &cur);

@@ -2421,15 +2421,16 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       if ((ep.srcif && ep.srcif != kInterfaceIndex) || a[5]) { *out = Sys::fail(d::ENOTSUP_); return true; }
       Address dst, src;
       int e = dst.read(ep.dst, ep.dst_len);
-      // WebKit retries QUIC path migration indefinitely without NECP flow
-      // registrations. Let its TCP candidate win before it starts migrating.
-      if (!e && dst.storage.ss_family == AF_INET &&
-          reinterpret_cast<sockaddr_in*>(dst.ptr())->sin_port == htons(443) &&
-          std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking")) {
-        int type;
-        socklen_t length = sizeof type;
-        if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM)
-          e = d::err(ENETUNREACH);
+      // Network.framework retries QUIC path migration indefinitely without NECP flow
+      // registrations. Let the TCP HTTPS candidate win for all apps on non-loopback UDP:443.
+      if (!e && dst.storage.ss_family == AF_INET) {
+        const auto* in4 = reinterpret_cast<const sockaddr_in*>(dst.ptr());
+        if (in4->sin_port == htons(443) && (ntohl(in4->sin_addr.s_addr) >> 24) != 127) {
+          int type;
+          socklen_t length = sizeof type;
+          if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM)
+            e = d::err(ENETUNREACH);
+        }
       }
       if (!e && ep.src) {
         e = src.read(ep.src, ep.src_len, true);
