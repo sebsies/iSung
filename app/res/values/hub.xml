@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="hub_tagline">If Sam won\'t sing, \"i\" will.</string>
+    <string name="hub_status_running">Running in background</string>
+    <string name="hub_status_ready">Ready to launch</string>
+    <string name="hub_launch">Launch %1$s</string>
+    <string name="hub_resume">Resume %1$s</string>
+    <string name="hub_restart">Restart</string>
+    <string name="hub_shutdown">Shut down</string>
+    <string name="hub_shutdown_confirm_title">Shut down %1$s?</string>
+    <string name="hub_shutdown_confirm_body">All running guest apps will close cleanly.</string>
+    <string name="hub_section_controls">Controls</string>
+    <string name="hub_settings_title">iSung Settings</string>
+    <string name="hub_settings_detail">Display, GPU, network, audio, and system options</string>
+    <string name="hub_install_ipa_title">Install IPA / .tipa</string>
+    <string name="hub_install_ipa_detail">Pick an unencrypted iOS app package to install</string>
+    <string name="hub_setup_title">Setup &amp; Firmware</string>
+    <string name="hub_setup_detail">Check device compatibility or manage installed firmware</string>
+    <string name="hub_section_device">Device &amp; Preferences</string>
+    <string name="hub_device_host">Host device</string>
+    <string name="hub_device_display">Display refresh</string>
+    <string name="hub_auto_launch_title">Auto-launch on open</string>
+    <string name="hub_auto_launch_detail">Skip this screen and boot straight into the guest OS</string>
+    <string name="hub_quick_button_title">Floating quick button</string>
+    <string name="hub_quick_button_detail">Show an on-screen button inside iOS for Settings and navigation</string>
+    <string name="hub_restarting">Restarting…</string>
+    <string name="hub_shutting_down">Shutting down…</string>
+</resources>

@@ -178,8 +178,15 @@ final class GuestQuickActions {
         if (Build.VERSION.SDK_INT >= 34)
             button(row(box), R.drawable.nav_output, R.string.nav_output, this::mediaOutput);
         LinearLayout bottom = row(box);
-        button(bottom, R.drawable.nav_switch, R.string.nav_switch,
+        ImageButton settingsBtn = button(bottom, R.drawable.nav_switch, R.string.nav_switch,
                 () -> activity.startActivity(new Intent(activity, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+        settingsBtn.setOnLongClickListener(v -> {
+            close();
+            activity.startActivity(new Intent(activity, HomeActivity.class)
+                    .putExtra(HomeActivity.EXTRA_STAY, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            return true;
+        });
         bottom.addView(new HoldPower(), cell());
         android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
         scroll.addView(box);

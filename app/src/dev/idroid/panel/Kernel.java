@@ -53,6 +53,11 @@ final class Kernel {
         return new File(home(c), "root/sbin/launchd").exists();
     }
 
+    /** Whether this app process currently has a live guest OS process running. */
+    static synchronized boolean isRunning() {
+        return process != null && process.isAlive();
+    }
+
     /** Boots iOS unless it is running already (from this or an earlier app process). */
     static synchronized State boot(Context c) {
         return boot(c, false);
