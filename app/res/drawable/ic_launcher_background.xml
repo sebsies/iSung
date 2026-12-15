@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- iSung launcher icon background: One UI 7 Samsung Galaxy blue gradient with soft top-left sheen. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M0,0H108V108H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="14"
+                android:startY="10"
+                android:endX="96"
+                android:endY="100">
+                <item android:offset="0.0" android:color="#42A5FF" />
+                <item android:offset="0.48" android:color="#1A6EF2" />
+                <item android:offset="1.0" android:color="#0B3AA8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,0H108V108H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="30"
+                android:centerY="24"
+                android:gradientRadius="62">
+                <item android:offset="0.0" android:color="#4D8CE0FF" />
+                <item android:offset="1.0" android:color="#008CE0FF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

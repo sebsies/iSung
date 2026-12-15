@@ -1,0 +1,43 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" width="512" height="512" role="img" aria-label="iSung">
+  <defs>
+    <!-- Samsung One UI squircle clip (72x72 centered at 54,54) -->
+    <clipPath id="oneui-squircle">
+      <path d="M54,18 C83.52,18 90,24.48 90,54 C90,83.52 83.52,90 54,90 C24.48,90 18,83.52 18,54 C18,24.48 24.48,18 54,18 Z" />
+    </clipPath>
+    <linearGradient id="bg-grad" x1="14" y1="10" x2="96" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#42A5FF" />
+      <stop offset="48%" stop-color="#1A6EF2" />
+      <stop offset="100%" stop-color="#0B3AA8" />
+    </linearGradient>
+    <radialGradient id="bg-glow" cx="30" cy="24" r="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8CE0FF" stop-opacity="0.30" />
+      <stop offset="100%" stop-color="#8CE0FF" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="back-card" x1="31" y1="31" x2="68" y2="68" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#CBE6FF" stop-opacity="0.16" />
+    </linearGradient>
+    <linearGradient id="front-card" x1="38" y1="38" x2="76" y2="77" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#E6F0FF" />
+    </linearGradient>
+    <linearGradient id="dot-grad" x1="53.15" y1="43.35" x2="60.85" y2="51.05" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2AC6FF" />
+      <stop offset="100%" stop-color="#1674FA" />
+    </linearGradient>
+    <linearGradient id="stem-grad" x1="53.4" y1="54.5" x2="60.6" y2="69.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E78FF" />
+      <stop offset="100%" stop-color="#0D43BA" />
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#oneui-squircle)">
+    <rect x="0" y="0" width="108" height="108" fill="url(#bg-grad)" />
+    <rect x="0" y="0" width="108" height="108" fill="url(#bg-glow)" />
+    <path d="M49.5,31 C64.67,31 68,34.33 68,49.5 C68,64.67 64.67,68 49.5,68 C34.33,68 31,64.67 31,49.5 C31,34.33 34.33,31 49.5,31 Z" fill="url(#back-card)" />
+    <path d="M57.5,39.8 C73.49,39.8 77,43.31 77,59.3 C77,75.29 73.49,78.8 57.5,78.8 C41.51,78.8 38,75.29 38,59.3 C38,43.31 41.51,39.8 57.5,39.8 Z" fill="#051E66" fill-opacity="0.18" />
+    <path d="M57,38 C72.99,38 76.5,41.51 76.5,57.5 C76.5,73.49 72.99,77 57,77 C41.01,77 37.5,73.49 37.5,57.5 C37.5,41.51 41.01,38 57,38 Z" fill="url(#front-card)" />
+    <circle cx="57" cy="47.2" r="3.85" fill="url(#dot-grad)" />
+    <path d="M57,54.5 A3.6,3.6 0 0 1 60.6,58.1 L60.6,65.9 A3.6,3.6 0 0 1 53.4,65.9 L53.4,58.1 A3.6,3.6 0 0 1 57,54.5 Z" fill="url(#stem-grad)" />
+  </g>
+</svg>

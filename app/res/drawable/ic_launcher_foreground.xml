@@ -1,24 +1,70 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Written by tools/gen_logo.py: the picture the boot animation ends on, in its colours. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- iSung launcher icon foreground: layered One UI frosted/white squircles with geometric "i". -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <group
-        android:translateX="54"
-        android:translateY="63.12"
-        android:scaleX="0.24"
-        android:scaleY="0.24">
-        <path android:strokeColor="#3DDC84" android:strokeWidth="8.4" android:strokeLineCap="round" android:pathData="M-40,-119L-56.4,-149.9M40,-119L56.4,-149.9" />
-        <path android:fillColor="#3DDC84" android:pathData="M-84,-52A84,84 0 0 1 84,-52Z" />
-        <path android:fillColor="#F5F5F7" android:pathData="M-45.8,-90A8.8,8.8 0 1 0 -28.2,-90A8.8,8.8 0 1 0 -45.8,-90ZM28.2,-90A8.8,8.8 0 1 0 45.8,-90A8.8,8.8 0 1 0 28.2,-90Z" />
-        <path android:fillColor="#3DDC84" android:pathData="M-84,-44L84,-44L84,40A34,34 0 0 1 50,74L-50,74A34,34 0 0 1 -84,40Z" />
-        <path android:fillColor="#3DDC84" android:pathData="M-116,-32A12,12 0 0 1 -92,-32L-92,28A12,12 0 0 1 -116,28ZM92,-32A12,12 0 0 1 116,-32L116,28A12,12 0 0 1 92,28Z" />
-        <group android:translateX="0" android:translateY="22" android:scaleX="0.47" android:scaleY="0.47">
-            <path android:fillColor="#F5F5F7" android:pathData="M0,-58C14,-58 22,-84 48,-84C80,-84 100,-52 100,-10C100,38 72,96 40,96C26,96 14,88 0,88C-14,88 -26,96 -40,96C-64.58,96 -86.79,61.79 -95.78,24.17A38,38 0 0 0 -96.08,-40.36C-88.78,-66.48 -71.68,-84 -48,-84C-22,-84 -14,-58 0,-58Z" />
-            <path android:fillColor="#F5F5F7" android:pathData="M-4,-52C-5,-80 -11,-98 -21,-110L-10,-117C0,-100 5,-80 5,-52Z" />
-            <path android:fillColor="#F5F5F7" android:pathData="M-1,-86C8,-106 32,-117 50,-113C43,-96 23,-80 -1,-86Z" />
-        </group>
-    </group>
+    <!-- Back frosted-glass One UI squircle (host Galaxy layer), center (49.5, 49.5), half-size 18.5 -->
+    <path android:pathData="M49.5,31C64.67,31 68,34.33 68,49.5C68,64.67 64.67,68 49.5,68C34.33,68 31,64.67 31,49.5C31,34.33 34.33,31 49.5,31Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="31"
+                android:startY="31"
+                android:endX="68"
+                android:endY="68">
+                <item android:offset="0.0" android:color="#73FFFFFF" />
+                <item android:offset="1.0" android:color="#29CBE6FF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Soft grounded shadow beneath the front squircle -->
+    <path
+        android:fillColor="#2E051E66"
+        android:pathData="M57.5,39.8C73.49,39.8 77,43.31 77,59.3C77,75.29 73.49,78.8 57.5,78.8C41.51,78.8 38,75.29 38,59.3C38,43.31 41.51,39.8 57.5,39.8Z" />
+    <!-- Front crisp white One UI squircle (native iOS layer), center (57, 57.5), half-size 19.5 -->
+    <path android:pathData="M57,38C72.99,38 76.5,41.51 76.5,57.5C76.5,73.49 72.99,77 57,77C41.01,77 37.5,73.49 37.5,57.5C37.5,41.51 41.01,38 57,38Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="38"
+                android:startY="38"
+                android:endX="76"
+                android:endY="77">
+                <item android:offset="0.0" android:color="#FFFFFFFF" />
+                <item android:offset="1.0" android:color="#FFE6F0FF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Geometric "i" dot in luminous Galaxy cyan-blue, center (57, 47.2), r = 3.85 -->
+    <path android:pathData="M53.15,47.2A3.85,3.85 0 1 0 60.85,47.2A3.85,3.85 0 1 0 53.15,47.2Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="53.15"
+                android:startY="43.35"
+                android:endX="60.85"
+                android:endY="51.05">
+                <item android:offset="0.0" android:color="#2AC6FF" />
+                <item android:offset="1.0" android:color="#1674FA" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Geometric "i" stem as a rounded pill in Samsung royal blue, x=53.4..60.6, y=54.5..69.5 -->
+    <path android:pathData="M57,54.5A3.6,3.6 0 0 1 60.6,58.1L60.6,65.9A3.6,3.6 0 0 1 53.4,65.9L53.4,58.1A3.6,3.6 0 0 1 57,54.5Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="53.4"
+                android:startY="54.5"
+                android:endX="60.6"
+                android:endY="69.5">
+                <item android:offset="0.0" android:color="#1E78FF" />
+                <item android:offset="1.0" android:color="#0D43BA" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>
