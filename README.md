@@ -6,6 +6,8 @@
 
 > If Sam won't sing, "i" will.
 
+[Join our Discord Server!](https://discord.gg/cNSvKNkaMM)
+
 **iSung** is a fork of [tiann/iDroid](https://github.com/tiann/iDroid) that runs an unmodified iOS system natively inside an ordinary Android app—no flashing, no root, and no CPU emulation.
 
 ### Project Focus
