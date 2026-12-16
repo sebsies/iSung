@@ -72,6 +72,7 @@ static_assert(kHashBuckets >= static_cast<uint32_t>(kMaxSurfaces) * 2u, "hash lo
 
 struct Table {
   shm::Lock lock;
+  shm::Lock kv_locks[16];
   uint32_t next_id;
   uint32_t slot_hi;
   uint32_t free_top;
@@ -326,8 +327,10 @@ bool write_all_fd(int fd, const uint8_t* data, size_t len) {
 }
 
 bool write_file_atomic(const char* dst, const uint8_t* data, size_t len) {
+  static std::atomic<uint64_t> tmp_seq{0};
   char tmp[path::kMax + 96];
-  snprintf(tmp, sizeof tmp, "%s.tmp.%d", dst, static_cast<int>(getpid()));
+  snprintf(tmp, sizeof tmp, "%s.tmp.%d.%llu", dst, static_cast<int>(getpid()),
+           static_cast<unsigned long long>(tmp_seq.fetch_add(1, std::memory_order_relaxed)));
   int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
   if (fd < 0) return false;
   bool ok = write_all_fd(fd, data, len);
@@ -539,11 +542,12 @@ constexpr uint64_t kRowAlign = 64;
 // size the creator gave may stop short of.
 bool layout_rows(uint64_t width, uint64_t height, uint64_t ew, uint64_t eh, uint64_t bytes,
                  uint64_t row_align, bool bytes_known, uint64_t lead, uint64_t& stride, uint64_t& size,
-                 uint64_t& extent) {
+                 uint64_t& extent, bool size_floor = false) {
   const uint64_t columns = width / ew + (width % ew != 0);
   const uint64_t rows = height / eh + (height % eh != 0);
   uint64_t row_bytes;
   if (__builtin_mul_overflow(columns, bytes, &row_bytes)) return false;
+  const bool derived_stride = !stride;
   if (!stride) {
     if (row_bytes > UINT64_MAX - (row_align - 1)) return false;
     stride = align(row_bytes, row_align);
@@ -562,7 +566,17 @@ bool layout_rows(uint64_t width, uint64_t height, uint64_t ew, uint64_t eh, uint
   // A caller may size the buffer to the last row's elements without trailing stride padding
   // (e.g. (rows - 1) * stride + row_bytes, or row_bytes for a single row).
   const uint64_t min_extent = rows ? (rows - 1) * stride + row_bytes : 0;
-  return lead <= size && min_extent <= size - lead;
+  if (lead <= size && min_extent <= size - lead) return true;
+  if (size_floor && derived_stride && lead <= size) {
+    uint64_t tight_min = 0;
+    if (__builtin_mul_overflow(rows, row_bytes, &tight_min)) return false;
+    if (tight_min <= size - lead) {
+      if (lead > UINT64_MAX - extent) return false;
+      size = lead + extent;
+      return true;
+    }
+  }
+  return false;
 }
 
 // Maps surface id here (or adds a reference to its mapping): its own file, or with `in_ram`
@@ -794,7 +808,7 @@ void compress_normalize(Props& p) {
 }
 
 // layout() with the strides and plane offsets it derives aligned to `row_align`.
-bool layout_at(Props& p, uint64_t row_align) {
+bool layout_at(Props& p, uint64_t row_align, bool size_floor = false) {
   compress_normalize(p);
   if (!p.pixel_format && !p.bytes_per_element && !p.plane_count && !p.alloc_size) p.pixel_format = 0x42475241;  // BGRA
   if (!p.element_width) p.element_width = 1;
@@ -814,6 +828,8 @@ bool layout_at(Props& p, uint64_t row_align) {
   if (p.plane_count) {
     p.offset = 0;  // top-level IOSurfaceOffset applies only to non-planar surfaces
     uint64_t at = 0;
+    uint64_t tight_at = 0;
+    bool any_auto_stride = false;
     for (uint32_t i = 0; i < p.plane_count; ++i) {
       Plane& pl = p.planes[i];
       if (!pl.element_width) pl.element_width = 1;
@@ -828,16 +844,27 @@ bool layout_at(Props& p, uint64_t row_align) {
         pl.base = pl.offset;
       }
       const uint64_t lead = pl.offset - pl.base;
+      const bool auto_stride = !pl.bytes_per_row;
+      any_auto_stride |= auto_stride;
       uint64_t extent;
       if (!layout_rows(pl.width, pl.height, pl.element_width, pl.element_height, pl.bytes_per_element,
-                       row_align, bytes_known, lead, pl.bytes_per_row, pl.size, extent)) return false;
+                       row_align, bytes_known, lead, pl.bytes_per_row, pl.size, extent, size_floor)) return false;
       if (pl.base > (1ull << 31) || pl.size > (1ull << 31) - pl.base) return false;
       if (pl.offset > (1ull << 31) || extent > (1ull << 31) - pl.offset) return false;
+      const uint64_t cols = pl.width / pl.element_width + (pl.width % pl.element_width != 0);
+      const uint64_t rows = pl.height / pl.element_height + (pl.height % pl.element_height != 0);
+      uint64_t tight_rows = 0;
+      if (__builtin_mul_overflow(rows, cols * uint64_t{pl.bytes_per_element}, &tight_rows)) return false;
+      const uint64_t tight_pl = pl.base + (auto_stride ? (lead + tight_rows) : pl.size);
+      tight_at = std::max(tight_at, tight_pl);
       at = std::max(at, pl.base + pl.size);
       backed = std::max(backed, std::max(pl.base + pl.size, pl.offset + extent));
     }
     if (!p.alloc_size) p.alloc_size = at;
-    if (p.alloc_size < at) return false;
+    if (p.alloc_size < at) {
+      if (!size_floor || !any_auto_stride || p.alloc_size < tight_at) return false;
+      p.alloc_size = at;
+    }
     if (!p.bytes_per_row) p.bytes_per_row = p.planes[0].bytes_per_row;
     if (!p.bytes_per_element) p.bytes_per_element = p.planes[0].bytes_per_element;
   } else {
@@ -853,7 +880,7 @@ bool layout_at(Props& p, uint64_t row_align) {
       }
     }
     if (!layout_rows(p.width, p.height, p.element_width, p.element_height, p.bytes_per_element,
-                     row_align, bytes_known, p.offset, p.bytes_per_row, p.alloc_size, backed)) return false;
+                     row_align, bytes_known, p.offset, p.bytes_per_row, p.alloc_size, backed, size_floor)) return false;
     if (p.offset > (1ull << 31) || backed > (1ull << 31) - p.offset) return false;
     backed += p.offset;
   }
@@ -884,17 +911,31 @@ bool planes_overlap(const Props& p) {
 // the strides and plane offsets left out are aligned to that, so that the GPU can work on the
 // surface's own pages. A layout the wider rows no longer fit (a size the creator gave, or a plane
 // at an offset it gave) is laid out at 64 bytes, as it was without a host: the GPU then works on a
-// copy of the surface, and no surface that a 64-byte layout takes is refused.
+// copy of the surface, and no surface that a 64-byte layout takes is refused. When a caller omits
+// row stride and provides only tight unpadded row bytes (e.g. height * width * bpe), retry with
+// size_floor promotion so wide host alignment still applies rather than falling back or failing.
 bool layout(Props& p) {
   const uint64_t host = gpu::surface_row_alignment();
   if (host > kRowAlign) {
     Props wide = p;
-    if (layout_at(wide, host) && !planes_overlap(wide)) {
+    if (layout_at(wide, host, false) && !planes_overlap(wide)) {
       p = wide;
       return true;
     }
   }
-  return layout_at(p, kRowAlign) && !planes_overlap(p);
+  Props base = p;
+  if (layout_at(base, kRowAlign, false) && !planes_overlap(base)) {
+    p = base;
+    return true;
+  }
+  if (host > kRowAlign) {
+    Props wide = p;
+    if (layout_at(wide, host, true) && !planes_overlap(wide)) {
+      p = wide;
+      return true;
+    }
+  }
+  return layout_at(p, kRowAlign, true) && !planes_overlap(p);
 }
 
 void port_gone(uint32_t id) { drop_global(id); }
@@ -1082,12 +1123,26 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
                                updates)) {
         return kIOReturnBadArgument;
       }
+      struct SurfacePin {
+        uint32_t id = 0;
+        bool pin(uint32_t target) {
+          shm::Hold h(g->lock);
+          Surface* s = find(target);
+          if (!s) return false;
+          s->refs++;
+          id = target;
+          return true;
+        }
+        ~SurfacePin() {
+          if (id) drop_global(id);
+        }
+      } pin;
+      if (!pin.pin(id)) return kIOReturnNotFound;
       Local l;
       const bool have_local = local(id, &l);
       uint32_t seed = 3;
       {
-        shm::Hold h(g->lock);
-        if (!find(id)) return kIOReturnNotFound;
+        shm::Hold kv(g->kv_locks[id & 15]);
         std::vector<KvEntry> entries;
         if (kv_load(id, entries) == KvLoadStatus::kError) return kIOReturnNoMemory;
         for (auto& u : updates) {
@@ -1118,13 +1173,27 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       size_t max_k = struct_in.size() - 12;
       size_t klen = strnlen(reinterpret_cast<const char*>(struct_in.data() + 12), max_k);
       std::string key(reinterpret_cast<const char*>(struct_in.data() + 12), klen);
+      struct SurfacePin {
+        uint32_t id = 0;
+        bool pin(uint32_t target) {
+          shm::Hold h(g->lock);
+          Surface* s = find(target);
+          if (!s) return false;
+          s->refs++;
+          id = target;
+          return true;
+        }
+        ~SurfacePin() {
+          if (id) drop_global(id);
+        }
+      } pin;
+      if (!pin.pin(id)) return kIOReturnNotFound;
       Local l;
       const bool have_local = local(id, &l);
       uint32_t seed = 3;
       std::vector<uint8_t> payload;
       {
-        shm::Hold h(g->lock);
-        if (!find(id)) return kIOReturnNotFound;
+        shm::Hold kv(g->kv_locks[id & 15]);
         if (have_local) {
           uint32_t s = word(l, kStAttachSeed)->load();
           if (s) seed = s;
@@ -1156,12 +1225,26 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       size_t max_k = struct_in.size() - 12;
       size_t klen = strnlen(reinterpret_cast<const char*>(struct_in.data() + 12), max_k);
       std::string key(reinterpret_cast<const char*>(struct_in.data() + 12), klen);
+      struct SurfacePin {
+        uint32_t id = 0;
+        bool pin(uint32_t target) {
+          shm::Hold h(g->lock);
+          Surface* s = find(target);
+          if (!s) return false;
+          s->refs++;
+          id = target;
+          return true;
+        }
+        ~SurfacePin() {
+          if (id) drop_global(id);
+        }
+      } pin;
+      if (!pin.pin(id)) return kIOReturnNotFound;
       Local l;
       const bool have_local = local(id, &l);
       uint32_t seed = 3;
       {
-        shm::Hold h(g->lock);
-        if (!find(id)) return kIOReturnNotFound;
+        shm::Hold kv(g->kv_locks[id & 15]);
         std::vector<KvEntry> entries;
         if (kv_load(id, entries) == KvLoadStatus::kError) return kIOReturnNoMemory;
         if (key.empty()) {

@@ -72,11 +72,13 @@ final class HostSocket implements Closeable {
 
     private final class TimedInput extends InputStream {
         private final InputStream in;
-        private final FileDescriptor fd;
+        private final StructPollfd pollfd = new StructPollfd();
+        private final StructPollfd[] pollfds = new StructPollfd[]{pollfd};
 
         TimedInput(InputStream in, FileDescriptor fd) {
             this.in = in;
-            this.fd = fd;
+            this.pollfd.fd = fd;
+            this.pollfd.events = (short) OsConstants.POLLIN;
         }
 
         @Override
@@ -107,14 +109,12 @@ final class HostSocket implements Closeable {
             int timeout = timeoutMs;
             if (timeout <= 0) return;
             long deadline = android.os.SystemClock.uptimeMillis() + timeout;
-            StructPollfd p = new StructPollfd();
-            p.fd = fd;
-            p.events = (short) OsConstants.POLLIN;
             while (true) {
                 int left = (int) (deadline - android.os.SystemClock.uptimeMillis());
                 if (left <= 0) throw new SocketTimeoutException();
+                pollfd.revents = 0;
                 try {
-                    if (Os.poll(new StructPollfd[]{p}, left) > 0) return;
+                    if (Os.poll(pollfds, left) > 0) return;
                 } catch (ErrnoException e) {
                     if (e.errno == OsConstants.EINTR) continue;
                     throw new IOException(e);

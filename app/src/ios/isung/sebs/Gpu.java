@@ -149,6 +149,7 @@ final class Gpu {
                         && new File(bundleDst, "Contents/MacOS/reims-graphics").exists();
                 if (!hasMacBundle) return Collections.emptyList();
             }
+            invalidateStaleCache(c, dir, bundleDst);
             // Inspect the previous boot's log before clearing it (preferTurnip).
             List<Attempt> order = attempts(c, home, device);
             log.delete();
@@ -259,6 +260,8 @@ final class Gpu {
         File dir = new File(home, "gpu"), log = new File(home, "gpu-probe.log");
         new File(dir, "tmp").mkdirs();
         log.delete();
+        File bundleDst = new File(home, "root/System/Library/Extensions/reims-graphics.bundle");
+        invalidateStaleCache(c, dir, bundleDst);
         try {
             for (Attempt a : attempts(c, home, Device.current(c))) {
                 List<String> cmd = a.command(c, host);
@@ -278,6 +281,26 @@ final class Gpu {
             Log.w(TAG, "the GPU's host did not start", e);
         }
         return Probe.REFUSED;
+    }
+
+    private static void invalidateStaleCache(Context c, File dir, File bundleDst) {
+        long apkUpdated = 0L;
+        try {
+            apkUpdated = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).lastUpdateTime;
+        } catch (Throwable ignored) {
+        }
+        String libDir = c.getApplicationInfo().nativeLibraryDir;
+        File hostBin = libDir != null ? new File(libDir, HOST) : null;
+        File vgpuLib = libDir != null ? new File(libDir, "libreims_vgpu.so") : null;
+        File bundleBin = bundleDst != null ? new File(bundleDst, "reims-graphics") : null;
+        if (bundleBin != null && !bundleBin.exists()) {
+            bundleBin = new File(bundleDst, "Contents/MacOS/reims-graphics");
+        }
+        String stamp = GpuCacheStamp.buildStamp(
+                apkUpdated, Build.FINGERPRINT, bundleBin, hostBin, vgpuLib);
+        if (GpuCacheStamp.invalidateIfStale(dir, stamp)) {
+            Log.i(TAG, "cleared stale GPU shader/pipeline caches");
+        }
     }
 
     /** The setup probe and the actual boot must agree about which processes can use Metal. */

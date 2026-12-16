@@ -12,6 +12,7 @@
 #include <signal.h>
 #include <sys/eventfd.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -114,107 +115,107 @@ bool write_all(int fd, const void* p, size_t n) {
   return true;
 }
 
-bool read_all(int fd, void* p, size_t n) {
-  uint8_t* b = static_cast<uint8_t*>(p);
-  while (n) {
-    ssize_t r = recv(fd, b, n, 0);
-    if (r < 0 && errno == EINTR) continue;
-    if (r <= 0) return false;
-    b += r;
-    n -= static_cast<size_t>(r);
-  }
-  return true;
-}
-
 // Reads the client's input until it closes the connection.
 void* touch_main(void* arg) {
+  pthread_setname_np(pthread_self(), "panel-input");
+  (void)setpriority(PRIO_PROCESS, 0, -8);
   PanelClient* client = static_cast<PanelClient*>(arg);
   const int fd = client->fd;
-  uint8_t pkt[20];
+  uint8_t buf[1024];
   size_t have = 0;
   uint64_t at = 0;  // when the client's touches happened, as it last said
   float pen_pressure = 0.f, pen_altitude = 0.f, pen_azimuth = 0.f;
-  while (true) {
-    ssize_t r = recv(fd, pkt + have, sizeof pkt - have, 0);
+  bool bad = false;
+  while (!bad) {
+    ssize_t r = recv(fd, buf + have, sizeof buf - have, 0);
     if (r < 0 && errno == EINTR) continue;
     if (r <= 0) break;
     have += static_cast<size_t>(r);
-    if (have < sizeof pkt) continue;
-    have = 0;
-    uint32_t magic, w[4];
-    memcpy(&magic, pkt, 4);
-    memcpy(w, pkt + 4, 16);
-    Input in{};
-    in.source = fd;
-    if (magic == kTouchMagic || magic == kTrackpadMagic) {
-      in.kind = magic == kTouchMagic ? Input::kTouch : Input::kTrackpad;
-      in.a = w[0];
-      in.b = w[1];
-      memcpy(&in.x, &w[2], 4);
-      memcpy(&in.y, &w[3], 4);
-      in.time_ns = at;
-    } else if (magic == kPointerMagic) {
-      in.kind = Input::kPointer;
-      in.a = w[0];
-      in.b = w[1];
-      memcpy(&in.x, &w[2], 4);
-      memcpy(&in.y, &w[3], 4);
-      in.time_ns = at;
-    } else if (magic == kTimeMagic) {
-      memcpy(&at, &w[0], 8);
-      continue;
-    } else if (magic == kSensorMagic) {
-      in.kind = Input::kSensor;
-      in.a = w[0];
-      memcpy(&in.x, &w[1], 4);
-      memcpy(&in.y, &w[2], 4);
-      memcpy(&in.z, &w[3], 4);
-      in.time_ns = at;
-    } else if (magic == kDeviceMotionMagic) {
-      uint8_t rest[28];
-      if (!read_all(fd, rest, sizeof rest)) break;
-      in.kind = Input::kDeviceMotion;
-      memcpy(in.motion, w, 16);
-      memcpy(in.motion + 4, rest, 24);
-      in.time_ns = at;
-    } else if (magic == kKeyMagic) {
-      in.kind = Input::kKey;
-      in.a = w[0] << 16 | (w[1] & 0xffff);
-      in.b = w[2];
-    } else if (magic == kStylusAttrMagic) {
-      memcpy(&pen_pressure, &w[0], 4);
-      memcpy(&pen_altitude, &w[1], 4);
-      memcpy(&pen_azimuth, &w[2], 4);
-      continue;
-    } else if (magic == kStylusMagic) {
-      in.kind = Input::kStylus;
-      in.a = w[0];
-      in.b = w[1];
-      memcpy(&in.x, &w[2], 4);
-      memcpy(&in.y, &w[3], 4);
-      in.pressure = pen_pressure;
-      in.altitude = pen_altitude;
-      in.azimuth = pen_azimuth;
-      in.time_ns = at;
-    } else if (magic == kWheelMagic) {
-      in.kind = Input::kWheel;
-      memcpy(&in.y, &w[0], 4);
-      memcpy(&in.x, &w[1], 4);
-    } else if (magic == kNoPicturesMagic) {
-      pthread_mutex_lock(&g_lock);
-      client->host_shown = w[0] == 0;
-      pthread_mutex_unlock(&g_lock);
-      continue;
-    } else if (magic == kCursorOptInMagic) {
-      pthread_mutex_lock(&g_lock);
-      client->wants_cursor = w[0] != 0;
-      pthread_cond_broadcast(&g_cond);
-      pthread_mutex_unlock(&g_lock);
-      continue;
-    } else {
-      break;
+    size_t pos = 0;
+    while (have - pos >= 20) {
+      uint32_t magic;
+      memcpy(&magic, buf + pos, 4);
+      const size_t pkt_len = (magic == kDeviceMotionMagic) ? 48 : 20;
+      if (have - pos < pkt_len) break;
+      uint32_t w[4];
+      memcpy(w, buf + pos + 4, 16);
+      const uint8_t* extra = buf + pos + 20;
+      pos += pkt_len;
+      Input in{};
+      in.source = fd;
+      if (magic == kTouchMagic || magic == kTrackpadMagic) {
+        in.kind = magic == kTouchMagic ? Input::kTouch : Input::kTrackpad;
+        in.a = w[0];
+        in.b = w[1];
+        memcpy(&in.x, &w[2], 4);
+        memcpy(&in.y, &w[3], 4);
+        in.time_ns = at;
+      } else if (magic == kPointerMagic) {
+        in.kind = Input::kPointer;
+        in.a = w[0];
+        in.b = w[1];
+        memcpy(&in.x, &w[2], 4);
+        memcpy(&in.y, &w[3], 4);
+        in.time_ns = at;
+      } else if (magic == kTimeMagic) {
+        memcpy(&at, &w[0], 8);
+        continue;
+      } else if (magic == kSensorMagic) {
+        in.kind = Input::kSensor;
+        in.a = w[0];
+        memcpy(&in.x, &w[1], 4);
+        memcpy(&in.y, &w[2], 4);
+        memcpy(&in.z, &w[3], 4);
+        in.time_ns = at;
+      } else if (magic == kDeviceMotionMagic) {
+        in.kind = Input::kDeviceMotion;
+        memcpy(in.motion, w, 16);
+        memcpy(in.motion + 4, extra, 24);
+        in.time_ns = at;
+      } else if (magic == kKeyMagic) {
+        in.kind = Input::kKey;
+        in.a = w[0] << 16 | (w[1] & 0xffff);
+        in.b = w[2];
+      } else if (magic == kStylusAttrMagic) {
+        memcpy(&pen_pressure, &w[0], 4);
+        memcpy(&pen_altitude, &w[1], 4);
+        memcpy(&pen_azimuth, &w[2], 4);
+        continue;
+      } else if (magic == kStylusMagic) {
+        in.kind = Input::kStylus;
+        in.a = w[0];
+        in.b = w[1];
+        memcpy(&in.x, &w[2], 4);
+        memcpy(&in.y, &w[3], 4);
+        in.pressure = pen_pressure;
+        in.altitude = pen_altitude;
+        in.azimuth = pen_azimuth;
+        in.time_ns = at;
+      } else if (magic == kWheelMagic) {
+        in.kind = Input::kWheel;
+        memcpy(&in.y, &w[0], 4);
+        memcpy(&in.x, &w[1], 4);
+      } else if (magic == kNoPicturesMagic) {
+        pthread_mutex_lock(&g_lock);
+        client->host_shown = w[0] == 0;
+        pthread_mutex_unlock(&g_lock);
+        continue;
+      } else if (magic == kCursorOptInMagic) {
+        pthread_mutex_lock(&g_lock);
+        client->wants_cursor = w[0] != 0;
+        pthread_cond_broadcast(&g_cond);
+        pthread_mutex_unlock(&g_lock);
+        continue;
+      } else {
+        bad = true;
+        break;
+      }
+      if (InputSink sink = g_sink.load()) sink(in);
     }
-    if (InputSink sink = g_sink.load()) sink(in);
+    if (pos > 0) {
+      have -= pos;
+      if (have > 0) memmove(buf, buf + pos, have);
+    }
   }
   Input ended{};
   ended.kind = Input::kDisconnected;

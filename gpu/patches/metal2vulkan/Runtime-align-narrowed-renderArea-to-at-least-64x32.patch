@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sebs_ <171742716+sebsies@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 01:50:49 +0000
+Subject: [PATCH] Runtime: align narrowed renderArea to at least 64x32
+
+On Qualcomm Adreno GPUs, vkGetRenderAreaGranularity often reports bin
+granularities smaller than UBWC compression macrotiles (e.g. 16x4),
+leaving narrowed Load+Store render areas on partial macrotile boundaries
+and tearing compressed attachment content at edges of dirty-rect passes.
+Align align_render_area outward to lcm(granularity, 64x32) before clamping
+to reach.
+
+Upstream-Status: Pending
+Signed-off-by: sebs_ <171742716+sebsies@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/pass.rs       | 128 ++++++++++++++++--
+ .../metal2vulkan-runtime/src/tests/layouts.rs |  42 +++++-
+ 2 files changed, 154 insertions(+), 16 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index 243b2a44dfeba35e909caa4a251bdee8e622f17a..bf2278f7b764c0106a3ab1ca477a15907cca8bf8 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -2049,23 +2049,30 @@ pub(crate) fn rendered_in(home: vk::ImageLayout) -> vk::ImageLayout {
+     }
+ }
+ 
+-/// Expands `rect` outward to multiples of `granularity` (at least [`REACH`] where the driver
+-/// reports 1), clamped to `reach`.
++fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
++    while b != 0 {
++        let r = a % b;
++        a = b;
++        b = r;
++    }
++    a.max(1)
++}
++
++fn lcm_u32(a: u32, b: u32) -> u32 {
++    let a = a.max(1);
++    let b = b.max(1);
++    (a / gcd_u32(a, b)).checked_mul(b).unwrap_or(u32::MAX)
++}
++
++/// Expands `rect` outward to multiples of `lcm(granularity, 64x32)`, so tiled GPUs never
++/// split compressed macrotiles across a narrowed `renderArea`, clamped to `reach`.
+ pub(crate) fn align_render_area(
+     rect: vk::Rect2D,
+     granularity: vk::Extent2D,
+     reach: [u32; 2],
+ ) -> vk::Rect2D {
+-    let gx = if granularity.width > 1 {
+-        granularity.width
+-    } else {
+-        REACH
+-    };
+-    let gy = if granularity.height > 1 {
+-        granularity.height
+-    } else {
+-        REACH
+-    };
++    let gx = lcm_u32(granularity.width, 64);
++    let gy = lcm_u32(granularity.height, REACH);
+     let x0 = (rect.offset.x.max(0) as u32).min(reach[0]);
+     let y0 = (rect.offset.y.max(0) as u32).min(reach[1]);
+     let x1 = x0.saturating_add(rect.extent.width).min(reach[0]);
+@@ -2225,3 +2232,100 @@ pub(crate) fn clear_color(
+         _ => None,
+     }
+ }
++
++#[cfg(test)]
++mod render_area_tests {
++    use super::align_render_area;
++    use ash::vk;
++
++    fn rect(x: i32, y: i32, width: u32, height: u32) -> vk::Rect2D {
++        vk::Rect2D {
++            offset: vk::Offset2D { x, y },
++            extent: vk::Extent2D { width, height },
++        }
++    }
++
++    fn flat(r: vk::Rect2D) -> [i32; 4] {
++        [
++            r.offset.x,
++            r.offset.y,
++            r.extent.width as i32,
++            r.extent.height as i32,
++        ]
++    }
++
++    #[test]
++    fn align_render_area_respects_64x32_floor_and_granularity_lcm() {
++        // 1x1 and Adreno 16x4 both expand up to at least 64x32.
++        assert_eq!(
++            flat(align_render_area(
++                rect(36, 40, 20, 24),
++                vk::Extent2D {
++                    width: 1,
++                    height: 1,
++                },
++                [128, 128],
++            )),
++            [0, 32, 64, 32],
++        );
++        assert_eq!(
++            flat(align_render_area(
++                rect(36, 40, 20, 24),
++                vk::Extent2D {
++                    width: 16,
++                    height: 4,
++                },
++                [128, 128],
++            )),
++            [0, 32, 64, 32],
++        );
++        // 64x16 raises height alignment to 32 and clamps to reach.
++        assert_eq!(
++            flat(align_render_area(
++                rect(1155, 1050, 94, 25),
++                vk::Extent2D {
++                    width: 64,
++                    height: 16,
++                },
++                [2340, 1080],
++            )),
++            [1152, 1024, 128, 56],
++        );
++        // Larger power-of-two granularity is preserved.
++        assert_eq!(
++            flat(align_render_area(
++                rect(36, 40, 20, 24),
++                vk::Extent2D {
++                    width: 128,
++                    height: 64,
++                },
++                [256, 256],
++            )),
++            [0, 0, 128, 64],
++        );
++        // Non-power-of-two granularity takes lcm(granularity, 64x32).
++        assert_eq!(
++            flat(align_render_area(
++                rect(36, 40, 20, 24),
++                vk::Extent2D {
++                    width: 48,
++                    height: 24,
++                },
++                [256, 256],
++            )),
++            [0, 0, 192, 96],
++        );
++        // Full reach remains exact regardless of non-multiple extent.
++        assert_eq!(
++            flat(align_render_area(
++                rect(0, 0, 100, 50),
++                vk::Extent2D {
++                    width: 16,
++                    height: 4,
++                },
++                [100, 50],
++            )),
++            [0, 0, 100, 50],
++        );
++    }
++}
+diff --git a/crates/metal2vulkan-runtime/src/tests/layouts.rs b/crates/metal2vulkan-runtime/src/tests/layouts.rs
+index 4ed1cb0183a519387dd4ba090b12590484f69356..a81d71b60383efa2dabefaefecd1c708e70829ee 100644
+--- a/crates/metal2vulkan-runtime/src/tests/layouts.rs
++++ b/crates/metal2vulkan-runtime/src/tests/layouts.rs
+@@ -2462,7 +2462,7 @@ mod on_device {
+                 r.extent.height as i32,
+             ]
+         };
+-        // Driver reporting 1x1 falls back to 32x32 alignment.
++        // Driver reporting 1x1 or 16x4 expands up to at least 64x32 alignment.
+         assert_eq!(
+             flat(crate::pass::align_render_area(
+                 rect(36, 40, 20, 24),
+@@ -2472,9 +2472,20 @@ mod on_device {
+                 },
+                 [128, 128],
+             )),
+-            [32, 32, 32, 32],
++            [0, 32, 64, 32],
+         );
+-        // Driver granularity 64x16 expands outward and clamps to non-multiple reach.
++        assert_eq!(
++            flat(crate::pass::align_render_area(
++                rect(36, 40, 20, 24),
++                vk::Extent2D {
++                    width: 16,
++                    height: 4,
++                },
++                [128, 128],
++            )),
++            [0, 32, 64, 32],
++        );
++        // Driver granularity 64x16 still raises height alignment to 32 and clamps to reach.
+         assert_eq!(
+             flat(crate::pass::align_render_area(
+                 rect(1155, 1050, 94, 25),
+@@ -2484,7 +2495,30 @@ mod on_device {
+                 },
+                 [2340, 1080],
+             )),
+-            [1152, 1040, 128, 40],
++            [1152, 1024, 128, 56],
++        );
++        // Driver granularity larger than 64x32 is preserved, and full reach stays exact.
++        assert_eq!(
++            flat(crate::pass::align_render_area(
++                rect(36, 40, 20, 24),
++                vk::Extent2D {
++                    width: 128,
++                    height: 64,
++                },
++                [256, 256],
++            )),
++            [0, 0, 128, 64],
++        );
++        assert_eq!(
++            flat(crate::pass::align_render_area(
++                rect(0, 0, 100, 50),
++                vk::Extent2D {
++                    width: 16,
++                    height: 4,
++                },
++                [100, 50],
++            )),
++            [0, 0, 100, 50],
+         );
+     }
+ 

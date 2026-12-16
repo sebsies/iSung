@@ -6,6 +6,7 @@
 // while omitted sizes still derive full rows * stride and short strides/sizes are refused.
 //   scripts/test-host.sh
 #include <pthread.h>
+#include <sched.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -50,10 +51,15 @@ static char g_shm_dir[256];  // of this run alone (main)
 const char* shm_dir() { return g_shm_dir; }
 }  // namespace path
 namespace shm {
-static std::mutex g_shm_lock_mtx;
 void* alloc(size_t n) { return calloc(1, n); }
-void Lock::lock() { g_shm_lock_mtx.lock(); }
-void Lock::unlock() { g_shm_lock_mtx.unlock(); }
+void Lock::lock() {
+  uint32_t expected = 0;
+  while (!s_.compare_exchange_weak(expected, 1, std::memory_order_acquire, std::memory_order_relaxed)) {
+    expected = 0;
+    sched_yield();
+  }
+}
+void Lock::unlock() { s_.store(0, std::memory_order_release); }
 }  // namespace shm
 namespace vm {
 uint64_t allocate(uint64_t len, uint64_t, uint64_t) {
@@ -875,6 +881,163 @@ int main() {
         }
       }
       check(churn_ok, "2500-surface churn preserves O(1) lookup, slot reuse, and anchor refs");
+    }
+    {
+      // Omitted bytes_per_row with tight unpadded height * row_bytes promotes to host alignment,
+      // while 1 byte below tight height * row_bytes stays refused.
+      for (uint64_t align : {64ull, 256ull}) {
+        gpu::g_rows = align;
+        const uint64_t expect_bpr = align == 256 ? 2304 : 2112;
+        iosurface::Props p{};
+        p.width = 514;
+        p.height = 514;
+        p.pixel_format = 0x52474241;  // 'RGBA'
+        p.alloc_size = 514ull * 514ull * 4ull;
+        check(iosurface::layout(p) && p.bytes_per_row == expect_bpr &&
+                  p.alloc_size == vm::round_up(514ull * expect_bpr),
+              "514x514 RGBA omitted stride with tight row bytes promotes and aligns");
+        iosurface::Props bad{};
+        bad.width = 514;
+        bad.height = 514;
+        bad.pixel_format = 0x52474241;
+        bad.alloc_size = 514ull * 514ull * 4ull - 1;
+        check(!iosurface::layout(bad), "514x514 RGBA omitted stride short of tight row bytes refused");
+      }
+      gpu::g_rows = 64;
+    }
+    {
+      // Concurrent KV set/get/remove across shards runs alongside surface create/release.
+      auto push_u32 = [](std::string& s, uint32_t w) {
+        s.append(reinterpret_cast<const char*>(&w), 4);
+      };
+      auto push_str_tok = [&](std::string& s, uint32_t type, bool end, const char* text) {
+        size_t n = strlen(text) + 1;
+        push_u32(s, (end ? 0x80000000u : 0u) | (type << 24) | static_cast<uint32_t>(n));
+        s.append(text, n);
+        while (s.size() & 3u) s.push_back('\0');
+      };
+      auto make_kv_set = [&](uint32_t surf_id, const char* key, const char* val) {
+        std::string arg;
+        push_u32(arg, surf_id);
+        push_u32(arg, 0);
+        push_u32(arg, 0);
+        push_u32(arg, 0x000000d3u);
+        push_u32(arg, 0x80000000u | (2u << 24) | 2u);
+        push_str_tok(arg, 9, false, val);
+        push_str_tok(arg, 8, true, key);
+        return arg;
+      };
+      auto make_kv_arg = [&](uint32_t surf_id, const char* key) {
+        std::string arg;
+        push_u32(arg, surf_id);
+        push_u32(arg, 0);
+        push_u32(arg, 0);
+        arg.append(key, strlen(key) + 1);
+        return arg;
+      };
+
+      iosurface::Props kp{};
+      kp.width = kp.height = 16;
+      kp.pixel_format = 0x42475241;
+      std::vector<uint32_t> sids;
+      for (int i = 0; i < 4; ++i) {
+        std::vector<uint64_t> o;
+        std::vector<uint8_t> m;
+        if (iosurface::method(0, {}, "", &kp, o, m) == 0 && m.size() >= 0x1c) {
+          uint32_t sid = 0;
+          memcpy(&sid, m.data() + 0x18, 4);
+          sids.push_back(sid);
+        }
+      }
+      std::atomic<bool> conc_ok{sids.size() == 4};
+      struct KvArg {
+        std::atomic<bool>* ok;
+        uint32_t id0;
+        uint32_t id1;
+        std::string (*mk_set)(uint32_t, const char*, const char*);
+        std::string (*mk_key)(uint32_t, const char*);
+      };
+      auto mk_set_fn = +[](uint32_t sid, const char* k, const char* v) -> std::string {
+        std::string s;
+        auto pu32 = [&](uint32_t w) { s.append(reinterpret_cast<const char*>(&w), 4); };
+        auto ptok = [&](uint32_t type, bool end, const char* txt) {
+          size_t n = strlen(txt) + 1;
+          pu32((end ? 0x80000000u : 0u) | (type << 24) | static_cast<uint32_t>(n));
+          s.append(txt, n);
+          while (s.size() & 3u) s.push_back('\0');
+        };
+        pu32(sid);
+        pu32(0);
+        pu32(0);
+        pu32(0x000000d3u);
+        pu32(0x80000000u | (2u << 24) | 2u);
+        ptok(9, false, v);
+        ptok(8, true, k);
+        return s;
+      };
+      auto mk_key_fn = +[](uint32_t sid, const char* k) -> std::string {
+        std::string s;
+        s.append(reinterpret_cast<const char*>(&sid), 4);
+        uint32_t zero = 0;
+        s.append(reinterpret_cast<const char*>(&zero), 4);
+        s.append(reinterpret_cast<const char*>(&zero), 4);
+        s.append(k, strlen(k) + 1);
+        return s;
+      };
+      auto kv_worker = +[](void* vp) -> void* {
+        auto* a = static_cast<KvArg*>(vp);
+        std::vector<uint64_t> out;
+        std::vector<uint8_t> reply;
+        for (int i = 0; i < 60 && a->ok->load(); ++i) {
+          for (uint32_t sid : {a->id0, a->id1}) {
+            if (iosurface::method(9, {}, a->mk_set(sid, "K", "Val"), nullptr, out, reply) != 0)
+              a->ok->store(false);
+            if (iosurface::method(10, {}, a->mk_key(sid, "K"), nullptr, out, reply) != 0 || reply.size() <= 12)
+              a->ok->store(false);
+            if (iosurface::method(11, {}, a->mk_key(sid, "K"), nullptr, out, reply) != 0)
+              a->ok->store(false);
+          }
+        }
+        return nullptr;
+      };
+      auto create_worker = +[](void* vp) -> void* {
+        auto* ok = static_cast<std::atomic<bool>*>(vp);
+        iosurface::Props cp{};
+        cp.width = cp.height = 16;
+        cp.pixel_format = 0x42475241;
+        std::vector<uint64_t> out;
+        std::vector<uint8_t> made;
+        for (int i = 0; i < 120 && ok->load(); ++i) {
+          if (iosurface::method(0, {}, "", &cp, out, made) != 0 || made.size() < 0x1c) {
+            ok->store(false);
+            break;
+          }
+          uint32_t sid = 0;
+          memcpy(&sid, made.data() + 0x18, 4);
+          const uint64_t tp[6] = {sid};
+          if (iosurface::trap(5, tp) != 0) ok->store(false);
+        }
+        return nullptr;
+      };
+      if (sids.size() == 4) {
+        (void)make_kv_set;
+        (void)make_kv_arg;
+        (void)push_str_tok;
+        KvArg arg0{&conc_ok, sids[0], sids[1], mk_set_fn, mk_key_fn};
+        KvArg arg1{&conc_ok, sids[2], sids[3], mk_set_fn, mk_key_fn};
+        pthread_t kt0, kt1, ct;
+        pthread_create(&kt0, nullptr, kv_worker, &arg0);
+        pthread_create(&kt1, nullptr, kv_worker, &arg1);
+        pthread_create(&ct, nullptr, create_worker, &conc_ok);
+        pthread_join(kt0, nullptr);
+        pthread_join(kt1, nullptr);
+        pthread_join(ct, nullptr);
+      }
+      for (uint32_t sid : sids) {
+        const uint64_t tp[6] = {sid};
+        if (iosurface::trap(5, tp) != 0) conc_ok.store(false);
+      }
+      check(conc_ok.load(), "concurrent sharded KV ops and surface create/release stay consistent");
     }
     check(rmdir(path::g_shm_dir) == 0, "surface release cleans up ios-<id> and ios-<id>-kv");
   }

@@ -1661,7 +1661,6 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
   // (the servicer rescans for work when it finishes), or later activations would see
   // a request outstanding forever and never ask for a thread. Its changes still apply:
   // a thread that served the queue earlier returns with the re-enables of what it handled.
-  bool other_servicer = g_kqs[kq].servicing && g_kqs[kq].servicer != thread;
   if (!returning) g_kqs[kq].requested = false;
   // Changes that fail come back to the thread as EV_ERROR events (libdispatch redrives
   // ESTALE ones), ahead of the ready events.
@@ -1678,6 +1677,7 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
     }
   }
   Kq& q = g_kqs[kq];
+  const bool other_servicer = q.servicing && q.servicer != thread;
   // A thread request fires once per poke (EV_ADD|EV_ENABLE); one still registered at
   // return does not ask for another round by itself.
   (void)returning;
