@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/isung-logo.svg" alt="iSung Logo" width="500">
+</p>
+
 # iSung
 
 > If Sam won't sing, "i" will.
