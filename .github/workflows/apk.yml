@@ -322,7 +322,7 @@ jobs:
         id: apk
         run: |
           if ! git describe --tags --match 'v[0-9]*' >/dev/null 2>&1; then
-            export VERSION_NAME="0.1.0 alpha"
+            export VERSION_NAME="0.1.0 stable"
           fi
           scripts/build-apk.sh | tee build/apk.log
           # Every part is in it: build-apk.sh only warns about a missing one.
