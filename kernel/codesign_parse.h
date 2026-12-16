@@ -6,9 +6,12 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
 
 namespace idroid::trap::codesign_parse {
 
@@ -207,6 +210,227 @@ inline bool parse_macho_signature(int fd, ParsedSig* s) {
   }
   free(cmds);
   return ok;
+}
+
+namespace detail {
+
+inline void put_be32(uint8_t* dst, uint32_t v) {
+  dst[0] = static_cast<uint8_t>(v >> 24);
+  dst[1] = static_cast<uint8_t>(v >> 16);
+  dst[2] = static_cast<uint8_t>(v >> 8);
+  dst[3] = static_cast<uint8_t>(v);
+}
+
+inline std::string xml_escape(const std::string& in) {
+  std::string out;
+  out.reserve(in.size());
+  for (char c : in) {
+    if (c == '&') out += "&amp;";
+    else if (c == '<') out += "&lt;";
+    else if (c == '>') out += "&gt;";
+    else out.push_back(c);
+  }
+  return out;
+}
+
+inline bool der_read_tlv(const uint8_t* p, const uint8_t* end, uint8_t* tag,
+                         const uint8_t** val, size_t* vlen, const uint8_t** next) {
+  if (p + 2 > end) return false;
+  *tag = *p++;
+  uint8_t first = *p++;
+  size_t len = 0;
+  if ((first & 0x80u) == 0) {
+    len = first;
+  } else {
+    size_t n = first & 0x7fu;
+    if (n == 0 || n > 4 || p + n > end) return false;
+    for (size_t i = 0; i < n; ++i) len = (len << 8) | *p++;
+  }
+  if (len > static_cast<size_t>(end - p)) return false;
+  *val = p;
+  *vlen = len;
+  *next = p + len;
+  return true;
+}
+
+inline std::vector<uint8_t> der_wrap(uint8_t tag, const uint8_t* data, size_t len) {
+  std::vector<uint8_t> out;
+  out.reserve(len + 6);
+  out.push_back(tag);
+  if (len < 0x80u) {
+    out.push_back(static_cast<uint8_t>(len));
+  } else if (len <= 0xffu) {
+    out.push_back(0x81u);
+    out.push_back(static_cast<uint8_t>(len));
+  } else if (len <= 0xffffu) {
+    out.push_back(0x82u);
+    out.push_back(static_cast<uint8_t>(len >> 8));
+    out.push_back(static_cast<uint8_t>(len));
+  } else {
+    out.push_back(0x84u);
+    out.push_back(static_cast<uint8_t>(len >> 24));
+    out.push_back(static_cast<uint8_t>(len >> 16));
+    out.push_back(static_cast<uint8_t>(len >> 8));
+    out.push_back(static_cast<uint8_t>(len));
+  }
+  out.insert(out.end(), data, data + len);
+  return out;
+}
+
+inline std::vector<uint8_t> der_string_array_entry(const std::string& key,
+                                                   const std::string& item) {
+  auto k = der_wrap(0x0Cu, reinterpret_cast<const uint8_t*>(key.data()), key.size());
+  auto s = der_wrap(0x0Cu, reinterpret_cast<const uint8_t*>(item.data()), item.size());
+  auto arr = der_wrap(0x30u, s.data(), s.size());
+  std::vector<uint8_t> pair;
+  pair.reserve(k.size() + arr.size());
+  pair.insert(pair.end(), k.begin(), k.end());
+  pair.insert(pair.end(), arr.begin(), arr.end());
+  return der_wrap(0x30u, pair.data(), pair.size());
+}
+
+}  // namespace detail
+
+// Sideloaded / decrypted IPAs often omit CloudKit entitlements, causing apps and Apple Arcade
+// games that call [CKContainer defaultContainer] to abort with:
+//   CKException: 'containerIdentifier can not be nil'
+// For third-party apps under /containers/Bundle/Application/, ensure both XML (0xfade7171) and
+// DER (0xfade7172) entitlement blobs carry default iCloud.<ident> / CloudKit entries when absent,
+// preserving all existing entitlements untouched.
+inline void ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* s) {
+  if (!guest_path || !s || !s->ident[0]) return;
+  static constexpr const char* kPrivPrefix = "/private/var/containers/Bundle/Application/";
+  static constexpr const char* kVarPrefix = "/var/containers/Bundle/Application/";
+  if (strncmp(guest_path, kPrivPrefix, strlen(kPrivPrefix)) != 0 &&
+      strncmp(guest_path, kVarPrefix, strlen(kVarPrefix)) != 0)
+    return;
+
+  static constexpr const char* kContainersKey = "com.apple.developer.icloud-container-identifiers";
+  static constexpr const char* kServicesKey = "com.apple.developer.icloud-services";
+  const std::string container = std::string("iCloud.") + s->ident;
+
+  // 1. XML entitlements blob (0xfade7171).
+  {
+    std::string xml;
+    if (s->ents && s->ents_len > 8 && be32(s->ents) == 0xfade7171u) {
+      xml.assign(reinterpret_cast<const char*>(s->ents + 8), s->ents_len - 8);
+    }
+    const bool has_containers =
+        xml.find(std::string("<key>") + kContainersKey + "</key>") != std::string::npos;
+    const bool has_services =
+        xml.find(std::string("<key>") + kServicesKey + "</key>") != std::string::npos;
+    if (!has_containers || !has_services) {
+      std::string insert;
+      if (!has_containers) {
+        insert += "\t<key>";
+        insert += kContainersKey;
+        insert += "</key>\n\t<array>\n\t\t<string>";
+        insert += detail::xml_escape(container);
+        insert += "</string>\n\t</array>\n";
+      }
+      if (!has_services) {
+        insert += "\t<key>";
+        insert += kServicesKey;
+        insert += "</key>\n\t<array>\n\t\t<string>CloudKit</string>\n\t</array>\n";
+      }
+      size_t pos = xml.rfind("</dict>");
+      if (pos != std::string::npos) {
+        xml.insert(pos, insert);
+      } else {
+        xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+              "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+              "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+              "<plist version=\"1.0\">\n<dict>\n" +
+              insert + "</dict>\n</plist>\n";
+      }
+      std::vector<uint8_t> blob(8 + xml.size());
+      detail::put_be32(blob.data(), 0xfade7171u);
+      detail::put_be32(blob.data() + 4, static_cast<uint32_t>(blob.size()));
+      memcpy(blob.data() + 8, xml.data(), xml.size());
+      replace_blob(&s->ents, &s->ents_len, blob.data(), static_cast<uint32_t>(blob.size()));
+    }
+  }
+
+  // 2. DER entitlements blob (0xfade7172): preserve existing entries verbatim and insert missing
+  // CloudKit entries in strict lexicographical key order for CoreEntitlements binary search.
+  {
+    struct Entry {
+      std::string key;
+      std::vector<uint8_t> tlv;
+    };
+    std::vector<Entry> entries;
+    bool has_containers = false;
+    bool has_services = false;
+    bool der_ok = true;
+
+    if (s->der && s->der_len > 8 && be32(s->der) == 0xfade7172u) {
+      const uint8_t* p = s->der + 8;
+      const uint8_t* end = s->der + s->der_len;
+      uint8_t app_tag = 0;
+      const uint8_t *app_val = nullptr, *app_next = nullptr;
+      size_t app_len = 0;
+      if (detail::der_read_tlv(p, end, &app_tag, &app_val, &app_len, &app_next) &&
+          app_tag == 0x70u) {
+        const uint8_t* bp = app_val;
+        const uint8_t* bend = app_val + app_len;
+        uint8_t ver_tag = 0, dict_tag = 0;
+        const uint8_t *ver_val = nullptr, *ver_next = nullptr;
+        const uint8_t *dict_val = nullptr, *dict_next = nullptr;
+        size_t ver_len = 0, dict_len = 0;
+        if (detail::der_read_tlv(bp, bend, &ver_tag, &ver_val, &ver_len, &ver_next) &&
+            ver_tag == 0x02u &&
+            detail::der_read_tlv(ver_next, bend, &dict_tag, &dict_val, &dict_len, &dict_next) &&
+            dict_tag == 0xB0u) {
+          const uint8_t* ep = dict_val;
+          const uint8_t* eend = dict_val + dict_len;
+          while (ep < eend) {
+            uint8_t etag = 0, ktag = 0;
+            const uint8_t *eval = nullptr, *enext = nullptr;
+            const uint8_t *kval = nullptr, *knext = nullptr;
+            size_t elen = 0, klen = 0;
+            if (!detail::der_read_tlv(ep, eend, &etag, &eval, &elen, &enext) || etag != 0x30u ||
+                !detail::der_read_tlv(eval, eval + elen, &ktag, &kval, &klen, &knext) ||
+                ktag != 0x0Cu) {
+              der_ok = false;
+              break;
+            }
+            std::string key(reinterpret_cast<const char*>(kval), klen);
+            if (key == kContainersKey) has_containers = true;
+            if (key == kServicesKey) has_services = true;
+            entries.push_back({std::move(key), std::vector<uint8_t>(ep, enext)});
+            ep = enext;
+          }
+        } else {
+          der_ok = false;
+        }
+      } else {
+        der_ok = false;
+      }
+    }
+
+    if (der_ok && (!has_containers || !has_services)) {
+      if (!has_containers) {
+        entries.push_back(
+            {kContainersKey, detail::der_string_array_entry(kContainersKey, container)});
+      }
+      if (!has_services) {
+        entries.push_back({kServicesKey, detail::der_string_array_entry(kServicesKey, "CloudKit")});
+      }
+      std::sort(entries.begin(), entries.end(),
+                [](const Entry& a, const Entry& b) { return a.key < b.key; });
+      std::vector<uint8_t> dict_payload;
+      for (const auto& e : entries) dict_payload.insert(dict_payload.end(), e.tlv.begin(), e.tlv.end());
+      auto dict_tlv = detail::der_wrap(0xB0u, dict_payload.data(), dict_payload.size());
+      std::vector<uint8_t> app_payload = {0x02u, 0x01u, 0x01u};
+      app_payload.insert(app_payload.end(), dict_tlv.begin(), dict_tlv.end());
+      auto app_tlv = detail::der_wrap(0x70u, app_payload.data(), app_payload.size());
+      std::vector<uint8_t> blob(8 + app_tlv.size());
+      detail::put_be32(blob.data(), 0xfade7172u);
+      detail::put_be32(blob.data() + 4, static_cast<uint32_t>(blob.size()));
+      memcpy(blob.data() + 8, app_tlv.data(), app_tlv.size());
+      replace_blob(&s->der, &s->der_len, blob.data(), static_cast<uint32_t>(blob.size()));
+    }
+  }
 }
 
 }  // namespace idroid::trap::codesign_parse

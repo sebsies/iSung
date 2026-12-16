@@ -129,6 +129,7 @@ const Sig* sig_of(const char* guest_path, const proc::ExecImage* img = nullptr) 
   if (fd >= 0) {
     codesign_parse::parse_macho_signature(fd, &s);
     close(fd);
+    codesign_parse::ensure_app_cloudkit_entitlements(guest_path, &s);
   }
   return &s;
 }

@@ -276,6 +276,92 @@ int main() {
     cp::free_parsed_sig(&sig_dup);
   }
 
+  // 6. CloudKit entitlement augmentation for installed third-party apps.
+  {
+    const char* xml_in =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<plist version=\"1.0\">\n<dict>\n"
+        "\t<key>application-identifier</key>\n\t<string>IDROIDAPPS.com.triband.whatthecar</string>\n"
+        "\t<key>keychain-access-groups</key>\n\t<array>\n\t\t<string>IDROIDAPPS.com.triband.whatthecar</string>\n\t</array>\n"
+        "</dict>\n</plist>\n";
+    // Build valid CoreEntitlements DER with two existing keys: application-identifier and keychain-access-groups.
+    auto e1 = cp::detail::der_string_array_entry("application-identifier", "IDROIDAPPS.com.triband.whatthecar");
+    auto e2 = cp::detail::der_string_array_entry("keychain-access-groups", "IDROIDAPPS.com.triband.whatthecar");
+    std::vector<uint8_t> dpay;
+    dpay.insert(dpay.end(), e1.begin(), e1.end());
+    dpay.insert(dpay.end(), e2.begin(), e2.end());
+    auto ddict = cp::detail::der_wrap(0xB0u, dpay.data(), dpay.size());
+    std::vector<uint8_t> apay = {0x02u, 0x01u, 0x01u};
+    apay.insert(apay.end(), ddict.begin(), ddict.end());
+    auto der_in = cp::detail::der_wrap(0x70u, apay.data(), apay.size());
+
+    auto cd = build_codedir(0x20400, 2, "com.triband.whatthecar", true, "IDROIDAPPS", true);
+    auto sb = build_superblob({
+        {0, cd},
+        {5, build_blob(0xfade7171, xml_in, strlen(xml_in))},
+        {7, build_blob(0xfade7172, reinterpret_cast<const char*>(der_in.data()), der_in.size())},
+    });
+    int fd = make_memfd(build_thin_macho(sb));
+    cp::ParsedSig sig{};
+    check(fd >= 0 && cp::parse_macho_signature(fd, &sig), "third-party app signature parses");
+    if (fd >= 0) close(fd);
+
+    // System binary must not be augmented.
+    cp::ensure_app_cloudkit_entitlements("/usr/bin/foo", &sig);
+    std::string xml_sys(reinterpret_cast<const char*>(sig.ents + 8), sig.ents_len - 8);
+    check(xml_sys.find("icloud-container-identifiers") == std::string::npos,
+          "system binary does not receive synthesized CloudKit entitlements");
+
+    // Third-party app receives both XML and sorted DER CloudKit entries while keeping existing keys.
+    cp::ensure_app_cloudkit_entitlements(
+        "/private/var/containers/Bundle/Application/UUID/WHATTHECAR.app/WHATTHECAR", &sig);
+    std::string xml_out(reinterpret_cast<const char*>(sig.ents + 8), sig.ents_len - 8);
+    check(xml_out.find("<string>iCloud.com.triband.whatthecar</string>") != std::string::npos &&
+              xml_out.find("<string>CloudKit</string>") != std::string::npos &&
+              xml_out.find("<key>application-identifier</key>") != std::string::npos,
+          "XML entitlements include synthesized CloudKit container and preserve existing keys");
+
+    // Verify DER structure and strict alphabetical key ordering.
+    std::vector<std::string> der_keys;
+    uint8_t atag = 0, vtag = 0, dtag = 0;
+    const uint8_t *aval = nullptr, *anext = nullptr, *vval = nullptr, *vnext = nullptr,
+                  *dval = nullptr, *dnext = nullptr;
+    size_t alen = 0, vlen = 0, dlen = 0;
+    bool der_valid =
+        sig.der && sig.der_len > 8 && cp::be32(sig.der) == 0xfade7172u &&
+        cp::be32(sig.der + 4) == sig.der_len &&
+        cp::detail::der_read_tlv(sig.der + 8, sig.der + sig.der_len, &atag, &aval, &alen, &anext) &&
+        atag == 0x70u &&
+        cp::detail::der_read_tlv(aval, aval + alen, &vtag, &vval, &vlen, &vnext) &&
+        vtag == 0x02u &&
+        cp::detail::der_read_tlv(vnext, aval + alen, &dtag, &dval, &dlen, &dnext) &&
+        dtag == 0xB0u;
+    if (der_valid) {
+      const uint8_t* ep = dval;
+      const uint8_t* eend = dval + dlen;
+      while (ep < eend) {
+        uint8_t etag = 0, ktag = 0;
+        const uint8_t *eval = nullptr, *enext = nullptr, *kval = nullptr, *knext = nullptr;
+        size_t elen = 0, klen = 0;
+        if (!cp::detail::der_read_tlv(ep, eend, &etag, &eval, &elen, &enext) || etag != 0x30u ||
+            !cp::detail::der_read_tlv(eval, eval + elen, &ktag, &kval, &klen, &knext) ||
+            ktag != 0x0Cu) {
+          der_valid = false;
+          break;
+        }
+        der_keys.emplace_back(reinterpret_cast<const char*>(kval), klen);
+        ep = enext;
+      }
+    }
+    check(der_valid && der_keys.size() == 4 &&
+              der_keys[0] == "application-identifier" &&
+              der_keys[1] == "com.apple.developer.icloud-container-identifiers" &&
+              der_keys[2] == "com.apple.developer.icloud-services" &&
+              der_keys[3] == "keychain-access-groups",
+          "DER entitlements contain sorted keys including CloudKit entries");
+    cp::free_parsed_sig(&sig);
+  }
+
   printf("codesigntest: %s\n", failures == 0 ? "PASS" : "FAIL");
   return failures == 0 ? 0 : 1;
 }
