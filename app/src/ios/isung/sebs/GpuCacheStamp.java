@@ -8,28 +8,55 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 
 /**
- * Tracks the active APK, OS build, GPU libraries and Metal bundle against the on-disk
- * reims-vgpu / metal2vulkan and Mesa caches so driver or app upgrades never reuse stale
- * pipeline/shader caches across cold boots.
+ * Tracks the active OS/driver build and GPU runtime/bundle binary contents against the on-disk
+ * reims-vgpu / metal2vulkan and Mesa caches so driver or GPU runtime upgrades invalidate stale
+ * caches while ordinary APK updates preserve compiled shader/pipeline caches across boots.
  */
 final class GpuCacheStamp {
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
+
     private GpuCacheStamp() { }
 
-    static String buildStamp(long apkLastUpdate, String osBuild, File... files) {
+    static String buildStamp(long ignoredApkLastUpdate, String osBuild, File... files) {
         StringBuilder sb = new StringBuilder();
-        sb.append(apkLastUpdate).append('|').append(osBuild != null ? osBuild : "");
+        sb.append("v2|").append(osBuild != null ? osBuild : "");
         if (files != null) {
             for (File f : files) {
-                if (f != null && f.exists()) {
-                    sb.append('|').append(f.length()).append(':').append(f.lastModified());
+                if (f != null && f.isFile()) {
+                    sb.append('|').append(f.length()).append(':').append(sha256Hex(f));
                 } else {
                     sb.append("|0:0");
                 }
             }
         }
         return sb.toString();
+    }
+
+    private static String sha256Hex(File file) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[65536];
+            try (FileInputStream in = new FileInputStream(file)) {
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    md.update(buf, 0, n);
+                }
+            }
+            byte[] digest = md.digest();
+            char[] out = new char[digest.length * 2];
+            for (int i = 0; i < digest.length; i++) {
+                int v = digest[i] & 0xFF;
+                out[i * 2] = HEX[v >>> 4];
+                out[i * 2 + 1] = HEX[v & 0x0F];
+            }
+            return new String(out);
+        } catch (IOException | NoSuchAlgorithmException e) {
+            return Long.toString(file.lastModified());
+        }
     }
 
     static boolean invalidateIfStale(File gpuDir, String stamp) {

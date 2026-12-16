@@ -46,3 +46,4 @@ Runtime-align-narrowed-renderArea-to-at-least-64x32.patch
 Runtime-keep-in-pass-barriers-after-unflagged-draws-.patch
 Lower-threadgroup-global-addresses-on-phi-edges.patch
 Android-keep-idle-GPU-memory-allocations-warm-longer.patch
+Android-allow-dynamically-verified-non-coherent-host.patch

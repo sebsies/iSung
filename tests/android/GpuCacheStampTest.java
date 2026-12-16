@@ -73,10 +73,18 @@ public final class GpuCacheStampTest {
             check(rtCache.isFile() && mesaCache.isFile(),
                     "matching stamp must preserve cache files");
 
-            // Changing binary size or APK/OS identity must wipe caches again.
+            // Changing APK install time or file mtime without changing binary contents must preserve caches.
+            binB.setLastModified(binB.lastModified() + 60_000L);
+            String stampSameContent = GpuCacheStamp.buildStamp(9999L, "os-build-1", binA, binB, null);
+            check(stamp1.equals(stampSameContent),
+                    "APK update timestamp or mtime change alone must not invalidate shader caches");
+            check(!GpuCacheStamp.invalidateIfStale(gpuDir, stampSameContent),
+                    "unchanged GPU library contents must preserve caches across APK updates");
+
+            // Changing binary contents or OS/driver identity must wipe caches again.
             writeBytes(binB, "vgpu-v2-updated".getBytes(StandardCharsets.UTF_8));
             String stamp2 = GpuCacheStamp.buildStamp(1000L, "os-build-1", binA, binB, null);
-            check(!stamp1.equals(stamp2), "updated library length must change stamp");
+            check(!stamp1.equals(stamp2), "updated library contents must change stamp");
             check(GpuCacheStamp.invalidateIfStale(gpuDir, stamp2),
                     "updated stamp must invalidate stale caches");
             check(!rtCache.exists() && !mesaCache.exists(),

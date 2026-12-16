@@ -284,20 +284,13 @@ final class Gpu {
     }
 
     private static void invalidateStaleCache(Context c, File dir, File bundleDst) {
-        long apkUpdated = 0L;
-        try {
-            apkUpdated = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).lastUpdateTime;
-        } catch (Throwable ignored) {
-        }
         String libDir = c.getApplicationInfo().nativeLibraryDir;
-        File hostBin = libDir != null ? new File(libDir, HOST) : null;
         File vgpuLib = libDir != null ? new File(libDir, "libreims_vgpu.so") : null;
         File bundleBin = bundleDst != null ? new File(bundleDst, "reims-graphics") : null;
         if (bundleBin != null && !bundleBin.exists()) {
             bundleBin = new File(bundleDst, "Contents/MacOS/reims-graphics");
         }
-        String stamp = GpuCacheStamp.buildStamp(
-                apkUpdated, Build.FINGERPRINT, bundleBin, hostBin, vgpuLib);
+        String stamp = GpuCacheStamp.buildStamp(0L, Build.FINGERPRINT, bundleBin, vgpuLib);
         if (GpuCacheStamp.invalidateIfStale(dir, stamp)) {
             Log.i(TAG, "cleared stale GPU shader/pipeline caches");
         }
@@ -604,6 +597,7 @@ final class Gpu {
      */
     enum RefreshMode {
         AUTO(R.string.settings_refresh_auto, R.string.settings_refresh_auto_detail, 0),
+        HZ90(R.string.settings_refresh_90, R.string.settings_refresh_90_detail, 90),
         HZ60(R.string.settings_refresh_60, R.string.settings_refresh_60_detail, 60),
         HZ30(R.string.settings_refresh_30, R.string.settings_refresh_30_detail, 30);
 
