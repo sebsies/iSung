@@ -249,18 +249,13 @@ class GpuPerf {
     return !r.refused;
   }
 
-  // Keeps shader compile workers at low priority (+10) and, on heterogeneous SoCs (including 2+6
-  // all-big layouts), off the fastest Prime/Performance cluster so compiles do not preempt frame
-  // threads.
+  // Keeps shader compile workers at normal priority (nice 0) across all allowed CPUs: frame
+  // threads stay at nice -8 so active rendering still preempts background compiles, while
+  // synchronous pipeline-create / first-use waits can burst on the fastest Prime cores.
   bool deprioritize_tid(int32_t tid, Refusal* refused = nullptr) {
     Refusal r;
-    if (seams_.set_nice(tid, 10) != 0) {
+    if (seams_.set_nice(tid, 0) != 0) {
       r.refused = true;
-      r.error = errno;
-    }
-    if (plan_.has_bg_cores && seams_.set_cpus(tid, plan_.bg_cpus) != 0) {
-      r.refused = true;
-      r.affinity = true;
       r.error = errno;
     }
     if (refused) *refused = r;
@@ -347,8 +342,7 @@ class GpuPerf {
            cpus.c_str());
     }
     if (plan_.has_bg_cores) {
-      std::string bg = format_cpus(plan_.bg_cpus);
-      say_("the CPU placement: shader compile threads get nice +10 on cpu %s", bg.c_str());
+      say_("the CPU placement: shader compile threads get nice 0 on all allowed CPUs");
     }
   }
 

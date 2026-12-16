@@ -481,20 +481,17 @@ void test_sm8750_bg_compile_isolation() {
   perf.init();
   check(!perf.has_p_cores(), "SM8750 2+6 skips frame P-core pinning with only two Prime cores");
   check(perf.has_bg_cores() && joined(perf.bg_cpus()) == "0,1,2,3,4,5",
-        "SM8750 keeps 3.53 GHz cluster as background CPUs for shader compilers");
-  check(logged("shader compile threads get nice +10 on cpu 0-5") == 1,
-        "SM8750 logs shader compile cluster once");
+        "SM8750 still detects 3.53 GHz background cluster");
+  check(logged("shader compile threads get nice 0 on all allowed CPUs") == 1,
+        "SM8750 logs shader compile placement once");
   perf.apply_placement();
   check(fake.nices.size() == 6, "places two frame threads and four compile threads");
   check(fake.nices[0] == std::make_pair(int32_t{101}, -8) &&
             fake.nices[1] == std::make_pair(int32_t{102}, -8),
         "SM8750 frame threads get nice -8");
   for (size_t i = 2; i < 6; ++i)
-    check(fake.nices[i].second == 10, "SM8750 compile thread gets nice +10");
-  check(fake.pins.size() == 4, "only compile threads are pinned on 2+6");
-  for (const auto& pin : fake.pins)
-    check(pin.first >= 201 && pin.first <= 204 && joined(pin.second) == "0,1,2,3,4,5",
-          "compile thread pinned off Prime cores onto 0-5");
+    check(fake.nices[i].second == 0, "SM8750 compile thread gets nice 0");
+  check(fake.pins.empty(), "compile threads are not restricted off Prime cores on 2+6");
 }
 
 void test_place_thread_immediate_and_dedup() {
@@ -508,11 +505,10 @@ void test_place_thread_immediate_and_dedup() {
   perf.place_thread(502, "rvg-compile-0");
   check(fake.scans == 0, "place_thread does not scan /proc");
   check(fake.nices.size() == 2 && fake.nices[0] == std::make_pair(int32_t{501}, -8) &&
-            fake.nices[1] == std::make_pair(int32_t{502}, 10),
+            fake.nices[1] == std::make_pair(int32_t{502}, 0),
         "place_thread immediately applies nice for frame and compile threads");
-  check(fake.pins.size() == 1 && fake.pins[0].first == 502 &&
-            joined(fake.pins[0].second) == "0,1,2,3,4,5",
-        "place_thread pins compile thread onto bg cluster immediately");
+  check(fake.pins.empty(),
+        "place_thread leaves compile thread free to burst on Prime cores");
   fake.threads = {{501, "gpu-client-0"}, {502, "rvg-compile-0"}, {503, "gpu-client-1"}};
   fake.now += std::chrono::milliseconds(500);
   perf.apply_placement();
