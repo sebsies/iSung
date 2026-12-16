@@ -209,17 +209,21 @@ uint32_t cmn_size(int bit) {
   return k[bit];
 }
 
-// clonefile: dst becomes a copy of src, a file, a symbolic link or a whole directory tree,
-// with the guest's modes, extended attributes and (unless the caller is to own the copy)
-// owners. APFS shares the blocks; here a reflink is tried and otherwise the data is
-// copied. Returns a Darwin errno.
-int clone_tree(const char* src, const char* dst, bool own, int depth = 0) {
+// The trap stack has 248 KiB. A parent needs none of these buffers while
+// cloning its children, so even a nested bundle needs just one set.
+struct CloneScratch {
+  char target[path::kMax];
+  char data[1 << 16];
+  char names[4096], value[8192];
+};
+
+int clone_entry(char* src, char* dst, bool own, CloneScratch& scratch, int depth) {
   struct stat st;
   if (lstat(src, &st) != 0) return d::err(errno);
   struct stat guest = st;
   d::apply_guest_mode(guest, src, -1, false);
   if (S_ISLNK(st.st_mode)) {
-    char target[path::kMax];
+    auto& target = scratch.target;
     ssize_t n = readlink(src, target, sizeof target - 1);
     if (n < 0) return d::err(errno);
     target[n] = 0;
@@ -229,13 +233,18 @@ int clone_tree(const char* src, const char* dst, bool own, int depth = 0) {
     if (mkdir(dst, (st.st_mode & 07777) | 0700) != 0) return d::err(errno);
     DIR* dir = opendir(src);
     if (!dir) return d::err(errno);
+    const size_t slen = strlen(src), dlen = strlen(dst);
     int e = 0;
     while (dirent* de = readdir(dir)) {
       if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
-      char s2[path::kMax], d2[path::kMax];
-      if (snprintf(s2, sizeof s2, "%s/%s", src, de->d_name) >= static_cast<int>(sizeof s2) ||
-          snprintf(d2, sizeof d2, "%s/%s", dst, de->d_name) >= static_cast<int>(sizeof d2)) { e = d::ENAMETOOLONG_; break; }
-      if ((e = clone_tree(s2, d2, own, depth + 1))) break;
+      const size_t n = strlen(de->d_name) + 1;
+      if (slen + 1 + n > path::kMax || dlen + 1 + n > path::kMax) { e = d::ENAMETOOLONG_; break; }
+      src[slen] = dst[dlen] = '/';
+      memcpy(src + slen + 1, de->d_name, n);
+      memcpy(dst + dlen + 1, de->d_name, n);
+      e = clone_entry(src, dst, own, scratch, depth + 1);
+      src[slen] = dst[dlen] = 0;  // Restore both parents for siblings and directory metadata.
+      if (e) break;
     }
     closedir(dir);
     if (e) return e;
@@ -280,7 +289,7 @@ int clone_tree(const char* src, const char* dst, bool own, int depth = 0) {
         if (k == 0) break;
         if (errno == EINTR) continue;
         // (not across these file systems, or not this kernel): by hand
-        char buf[1 << 16];
+        auto& buf = scratch.data;
         ssize_t r;
         while ((r = read(in, buf, sizeof buf)) > 0)
           if (write(out, buf, static_cast<size_t>(r)) != r) { e = d::err(errno); break; }
@@ -300,7 +309,8 @@ int clone_tree(const char* src, const char* dst, bool own, int depth = 0) {
   }
   if (!S_ISLNK(st.st_mode)) {
     // The firmware's own attributes (not the ones the mode and owner are kept in).
-    char names[4096], value[8192];
+    auto& names = scratch.names;
+    auto& value = scratch.value;
     ssize_t n = llistxattr(src, names, sizeof names);
     for (ssize_t i = 0; i < n; i += static_cast<ssize_t>(strlen(names + i)) + 1) {
       if (strncmp(names + i, "user.", 5) != 0 || strncmp(names + i, "user.idroid.", 12) == 0) continue;
@@ -315,6 +325,15 @@ int clone_tree(const char* src, const char* dst, bool own, int depth = 0) {
   if (own) d::set_owner(dst, -1, proc::cred().euid, proc::cred().egid, false, true);
   else d::set_owner(dst, -1, guest.st_uid, guest.st_gid, false, true);
   return 0;
+}
+
+// clonefile: dst becomes a copy of src, a file, a symbolic link or a whole directory tree,
+// with the guest's modes, extended attributes and (unless the caller is to own the copy)
+// owners. APFS shares the blocks; here a reflink is tried and otherwise the data is
+// copied. Returns a Darwin errno. Keep the scratch space off unrelated fs_call paths.
+__attribute__((noinline)) int clone_tree(char (&src)[path::kMax], char (&dst)[path::kMax], bool own) {
+  CloneScratch scratch;
+  return clone_entry(src, dst, own, scratch, 0);
 }
 
 uint32_t vnode_type(mode_t m) {
@@ -1037,6 +1056,31 @@ int32_t volume_dev(int fd) {
   return volume_dev(host_path);
 }
 
+// fchmod_extended(fd, uid, gid, mode, xsecurity): the owner and the mode of a descriptor in
+// one call, as chmod_extended() does for a path. An id or a mode of -1 leaves it alone, and
+// ACLs are not kept. 0 or a Darwin errno.
+int fchmod_extended(int fd, uint32_t uid, uint32_t gid, int32_t mode) {
+  struct stat st;
+  if (fstat(fd, &st) != 0) return d::err(errno);
+  // Nothing asked for: no attribute is set and none is authorized, so this succeeds for
+  // anyone with the descriptor.
+  if (uid == 0xffffffffu && gid == 0xffffffffu && mode == -1) return 0;
+  d::apply_guest_mode(st, nullptr, fd);
+  const proc::Cred& cr = proc::cred();
+  // As fchown()'s and setattrlist's: the owner is the superuser's to move, and the group is
+  // the owner's to move, to one of its own.
+  if (uid != 0xffffffffu && uid != st.st_uid && cr.euid != 0) return d::EPERM_;
+  if (gid != 0xffffffffu && gid != st.st_gid && cr.euid != 0 &&
+      (st.st_uid != cr.euid || gid != cr.egid))
+    return d::EPERM_;
+  int r = 0;
+  if (uid != 0xffffffffu || gid != 0xffffffffu)
+    r = d::set_owner(nullptr, fd, uid == 0xffffffffu ? st.st_uid : uid,
+                     gid == 0xffffffffu ? st.st_gid : gid);
+  if (!r && mode != -1) r = d::set_guest_mode(nullptr, fd, static_cast<uint32_t>(mode));
+  return r;
+}
+
 bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
   char hp[path::kMax], hp2[path::kMax], gpath[path::kMax];
   int e;
@@ -1177,6 +1221,13 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = r ? Sys::fail(r) : Sys::ok();
       return true;
     }
+    case B_fchmod_extended: {
+      // (fd, uid, gid, mode, xsecurity): chmod_extended() on a descriptor.
+      int r = fchmod_extended(static_cast<int>(a[0]), static_cast<uint32_t>(a[1]),
+                              static_cast<uint32_t>(a[2]), static_cast<int32_t>(a[3]));
+      *out = r ? Sys::fail(r) : Sys::ok();
+      return true;
+    }
     case B_chown: case B_lchown: case B_fchown: case B_fchownat: {
       // (path|fd, uid, gid) / fchownat(dirfd, path, uid, gid, flag); -1 keeps a value
       struct stat st;
@@ -1304,6 +1355,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (r < 0) { *out = Sys::fail(d::err(errno)); return true; }
       for (uint32_t i = 0; i < nfds; ++i) {
         short ev = fds[i].revents & 0x3f;
+        if ((ev & POLLERR) && (gfds[i].events & (POLLIN | 0x40)) && icmp_poll_err_is_readable(fds[i].fd)) {
+          ev = static_cast<short>((ev & ~POLLERR) | POLLIN);
+        }
         if ((ev & POLLIN) && (gfds[i].events & 0x40)) ev |= 0x40;  // POLLRDNORM
         gfds[i].revents = ev;
       }

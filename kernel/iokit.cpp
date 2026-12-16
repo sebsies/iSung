@@ -46,6 +46,8 @@
 #include "vm.h"
 #include "wifi.h"
 
+namespace idroid { extern char g_exe_path[1024]; }
+
 namespace idroid::iokit {
 
 // Optional CLI override for the built-in panel geometry (--panel WxH[@PPI]); 0 falls back to identity::get().
@@ -3572,6 +3574,39 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           inband_out = static_cast<uint32_t>(so.size());
         }
       } else if (cls == "AppleM2ScalerCSCDriver" && !async) {
+        // CPU scaler::transfer does not wait on or signal IOSurfaceSharedEvent ports carried in
+        // IOSurfaceAccelerator requests. Returning success without signaling leaves CARenderServer
+        // (backboardd virtualframebuffer / external displays) deadlocked in
+        // commitAndWaitUntilSubmitted on the unsignaled event while holding the render server
+        // mutex, freezing the display. Refuse calls that reference any GPU shared-event port, or
+        // come from backboardd when Metal is available to it (so it falls back to Metal GPU blit,
+        // while main-display YCbCr composition uses Composer::shown directly and --gpu-not
+        // backboardd retains CPU scaler transfers).
+        const char* exe_base = strrchr(g_exe_path, '/');
+        bool has_event_port = gpu::present() && !gpu::kept_from_here() &&
+                              strcmp(exe_base ? exe_base + 1 : g_exe_path, "backboardd") == 0;
+        if (!has_event_port) {
+          for (uint64_t s : scalars) {
+            if (s && s <= 0xffffffffu && swap_event_name(static_cast<uint32_t>(s))) {
+              has_event_port = true;
+              break;
+            }
+          }
+        }
+        if (!has_event_port && selector == 1 && inband.size() >= 0x1b0) {
+          for (size_t o = 0x70; o + 4 <= inband.size(); o += 4) {
+            uint32_t w = 0;
+            memcpy(&w, inband.data() + o, 4);
+            if (w && swap_event_name(w)) {
+              has_event_port = true;
+              break;
+            }
+          }
+        }
+        if (has_event_port) {
+          out.ret = kIOReturnUnsupported;
+          return true;
+        }
         out.ret = scaler::method(selector, inband);
         if (out.ret) return true;
       } else if (cls == "IOSurfaceRoot" && async) {
@@ -3785,6 +3820,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         if (inband_out < sizeof state) { out.ret = kIOReturnNoSpace; return true; }
         inband_out = sizeof state;
         memcpy(obytes.data(), state, sizeof state);
+      } else if (cls == "AppleKeyStore" && selector == 43) {
+        // aks_ref_key_create(handle, params): a key kept in the SEP (CryptoTokenKit's
+        // TKLocalSEPRefKey, a Secure Enclave key). There is no SEP here. Saying "done" with an
+        // empty blob made the guest read key type 0 and throw (TikTok); say it is unsupported.
+        out.ret = kIOReturnUnsupported;
+        return true;
       } else if (cls == "IOPMrootDomain" && selector == 17 && scalar_out >= 1) {
         // kPMRequestIdleSleepRevert -> bool (1 = awake / revert succeeded).
         // powerd calls this in IOPMAssertionDeclareSystemActivityWithProperties;
