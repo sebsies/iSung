@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/isung-logo.svg" alt="iSung Logo" width="256">
+  <img src="assets/isung-logo.svg" alt="iSung Logo" width="126">
 </p>
 
 # iSung
