@@ -819,6 +819,63 @@ int main() {
         }
       }
     }
+    {
+      iosurface::Props p{};
+      p.width = p.height = 16;
+      p.pixel_format = 0x42475241;
+      std::vector<uint64_t> out;
+      std::vector<uint8_t> made, looked;
+      std::vector<uint32_t> anchors;
+      bool churn_ok = true;
+      for (int i = 0; i < 64; ++i) {
+        if (iosurface::method(0, {}, "", &p, out, made) != 0 || made.size() < 0x1c) {
+          churn_ok = false;
+          break;
+        }
+        uint32_t id = 0;
+        memcpy(&id, made.data() + 0x18, 4);
+        anchors.push_back(id);
+      }
+      for (int i = 0; i < 2500 && churn_ok; ++i) {
+        if (iosurface::method(0, {}, "", &p, out, made) != 0 || made.size() < 0x1c) {
+          churn_ok = false;
+          break;
+        }
+        uint32_t id = 0;
+        memcpy(&id, made.data() + 0x18, 4);
+        if (iosurface::method(4, {id}, "", nullptr, out, looked) != 0) {
+          churn_ok = false;
+          break;
+        }
+        const uint64_t tp[6] = {id};
+        if (iosurface::trap(5, tp) != 0 || iosurface::trap(5, tp) != 0) {
+          churn_ok = false;
+          break;
+        }
+        if (iosurface::method(4, {id}, "", nullptr, out, looked) != static_cast<int32_t>(0xe00002f0)) {
+          churn_ok = false;
+          break;
+        }
+        if ((i & 31) == 0) {
+          const uint32_t aid = anchors[static_cast<size_t>(i & 63)];
+          const uint64_t ap[6] = {aid};
+          if (iosurface::method(4, {aid}, "", nullptr, out, looked) != 0 ||
+              iosurface::trap(5, ap) != 0) {
+            churn_ok = false;
+            break;
+          }
+        }
+      }
+      for (uint32_t aid : anchors) {
+        const uint64_t ap[6] = {aid};
+        if (iosurface::method(4, {aid}, "", nullptr, out, looked) != 0 ||
+            iosurface::trap(5, ap) != 0 || iosurface::trap(5, ap) != 0) {
+          churn_ok = false;
+          break;
+        }
+      }
+      check(churn_ok, "2500-surface churn preserves O(1) lookup, slot reuse, and anchor refs");
+    }
     check(rmdir(path::g_shm_dir) == 0, "surface release cleans up ios-<id> and ios-<id>-kv");
   }
 

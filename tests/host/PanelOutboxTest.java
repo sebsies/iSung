@@ -114,6 +114,53 @@ public final class PanelOutboxTest {
         }
         check(totalEvents == accepted, "expected all " + accepted + " sensor events drained, got " + totalEvents);
 
+        // 8. Primitive enqueueInput20/40, enqueueSensor20, enqueueDeviceMotion match ByteBuffer layout.
+        out.reset();
+        out.enqueueInput20(true, 500L, TOUCH, 2, 1,
+                Float.floatToRawIntBits(11.5f), Float.floatToRawIntBits(22.5f));
+        out.enqueueInput40(false, 0L, KEY, 0x07, 0x28, 1, 0, KEY, 0x07, 0x28, 0, 0);
+        out.enqueueSensor20(500L, SENSOR, 3,
+                Float.floatToRawIntBits(0.5f), Float.floatToRawIntBits(-0.5f), Float.floatToRawIntBits(9.8f));
+        float[] dm = new float[10];
+        for (int i = 0; i < 10; i++) dm[i] = i * 0.25f;
+        out.enqueueDeviceMotion(510L, DEVICE_MOTION, dm);
+
+        int np1 = out.drainBatch(buf);
+        check(np1 == 80, "expected TIME+TOUCH20+KEY40 = 80 bytes, got " + np1);
+        ByteBuffer rp1 = ByteBuffer.wrap(buf, 0, np1).order(ByteOrder.LITTLE_ENDIAN);
+        check(rp1.getInt() == PanelOutbox.TIME && rp1.getLong() == 500L, "primitive TIME(500)");
+        rp1.getLong();
+        check(rp1.getInt() == TOUCH && rp1.getInt() == 2 && rp1.getInt() == 1
+                && rp1.getFloat() == 11.5f && rp1.getFloat() == 22.5f, "primitive TOUCH20 payload");
+        check(rp1.getInt() == KEY && rp1.getInt() == 0x07 && rp1.getInt() == 0x28
+                && rp1.getInt() == 1 && rp1.getInt() == 0, "primitive KEY40 part 1");
+        check(rp1.getInt() == KEY && rp1.getInt() == 0x07 && rp1.getInt() == 0x28
+                && rp1.getInt() == 0 && rp1.getInt() == 0, "primitive KEY40 part 2");
+
+        int np2 = out.drainBatch(buf);
+        check(np2 == 88, "expected SENSOR20 + TIME(510) + DM48 = 88 bytes, got " + np2);
+        ByteBuffer rp2 = ByteBuffer.wrap(buf, 0, np2).order(ByteOrder.LITTLE_ENDIAN);
+        check(rp2.getInt() == SENSOR && rp2.getInt() == 3
+                && rp2.getFloat() == 0.5f && rp2.getFloat() == -0.5f && rp2.getFloat() == 9.8f,
+                "primitive SENSOR20 payload");
+        check(rp2.getInt() == PanelOutbox.TIME && rp2.getLong() == 510L, "primitive TIME(510)");
+        rp2.getLong();
+        check(rp2.getInt() == DEVICE_MOTION, "primitive DEVICE_MOTION magic");
+        for (int i = 0; i < 10; i++) check(rp2.getFloat() == i * 0.25f, "primitive DEVICE_MOTION float " + i);
+        check(rp2.getInt() == 0, "primitive DEVICE_MOTION trailing 0");
+
+        // 9. Recycling across >128 frames never leaks event lengths across 48B/40B/20B/reset.
+        for (int i = 0; i < 200; i++) {
+            out.enqueueInput40(true, 600L + i, KEY, i, 1, 2, 3, KEY, i, 4, 5, 6);
+            out.enqueueInput20(true, 600L + i, TOUCH, 0, 1,
+                    Float.floatToRawIntBits(i), Float.floatToRawIntBits(i + 1));
+            int nr = out.drainBatch(buf);
+            check(nr == 80, "recycle batch size expected 80, got " + nr);
+        }
+        out.enqueueSensor(700L, pkt20(SENSOR, 1, 0, 1f, 2f));
+        out.reset();
+        check(out.isEmpty(), "reset after recycle must empty queues");
+
         System.out.println("PanelOutboxTest: passed");
     }
 }

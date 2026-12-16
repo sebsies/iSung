@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -64,9 +65,18 @@ struct Surface {
   uint64_t ram_at, ram_len;
 };
 
+constexpr uint32_t kHashShift = 13;
+constexpr uint32_t kHashBuckets = 1u << kHashShift;
+constexpr uint32_t kHashMask = kHashBuckets - 1u;
+static_assert(kHashBuckets >= static_cast<uint32_t>(kMaxSurfaces) * 2u, "hash load <= 0.5");
+
 struct Table {
   shm::Lock lock;
   uint32_t next_id;
+  uint32_t slot_hi;
+  uint32_t free_top;
+  uint16_t hash_slot[kHashBuckets];
+  uint16_t free_slots[kMaxSurfaces];
   Surface s[kMaxSurfaces];
 };
 
@@ -82,7 +92,7 @@ struct Local {
   uint64_t ram_at;
 };
 std::mutex g_local_lock;
-std::vector<Local> g_local;
+std::unordered_map<uint32_t, Local> g_local;
 
 void file_of(uint32_t id, char* out, size_t cap) {
   snprintf(out, cap, "%s/ios-%u", path::shm_dir(), id);
@@ -402,10 +412,90 @@ bool kv_save(uint32_t id, const std::vector<KvEntry>& entries) {
   return write_file_atomic(f, buf.data(), buf.size());
 }
 
-Surface* find(uint32_t id) {
-  for (auto& s : g->s)
-    if (s.used && !s.dying && s.id == id) return &s;
+uint32_t hash_idx(uint32_t id) {
+  return (id * 0x9E3779B1u) >> (32 - kHashShift);
+}
+
+Surface* find_any(uint32_t id) {
+  if (!id) return nullptr;
+  uint32_t b = hash_idx(id);
+  for (uint32_t step = 0; step < kHashBuckets; ++step) {
+    uint16_t e = g->hash_slot[(b + step) & kHashMask];
+    if (e == 0) return nullptr;
+    uint32_t idx = e - 1u;
+    if (idx < kMaxSurfaces && g->s[idx].used && g->s[idx].id == id) return &g->s[idx];
+  }
   return nullptr;
+}
+
+Surface* find(uint32_t id) {
+  Surface* s = find_any(id);
+  return (s && !s->dying) ? s : nullptr;
+}
+
+void hash_insert(uint32_t id, uint32_t slot_idx) {
+  uint32_t b = hash_idx(id);
+  for (uint32_t step = 0; step < kHashBuckets; ++step) {
+    uint32_t pos = (b + step) & kHashMask;
+    if (g->hash_slot[pos] == 0) {
+      g->hash_slot[pos] = static_cast<uint16_t>(slot_idx + 1u);
+      return;
+    }
+  }
+}
+
+void hash_erase(uint32_t id) {
+  if (!id) return;
+  uint32_t b = hash_idx(id);
+  uint32_t pos = 0;
+  bool found = false;
+  for (uint32_t step = 0; step < kHashBuckets; ++step) {
+    uint32_t cur = (b + step) & kHashMask;
+    uint16_t e = g->hash_slot[cur];
+    if (e == 0) return;
+    uint32_t idx = e - 1u;
+    if (idx < kMaxSurfaces && g->s[idx].id == id) {
+      pos = cur;
+      found = true;
+      break;
+    }
+  }
+  if (!found) return;
+  uint32_t cur = pos;
+  uint32_t scan = cur;
+  for (;;) {
+    scan = (scan + 1u) & kHashMask;
+    uint16_t e = g->hash_slot[scan];
+    if (e == 0) {
+      g->hash_slot[cur] = 0;
+      return;
+    }
+    uint32_t idx = e - 1u;
+    uint32_t nat = hash_idx(g->s[idx].id);
+    if (((cur - nat) & kHashMask) < ((scan - nat) & kHashMask)) {
+      g->hash_slot[cur] = e;
+      cur = scan;
+    }
+  }
+}
+
+bool alloc_slot(uint32_t* out) {
+  if (g->free_top > 0) {
+    *out = g->free_slots[--g->free_top];
+    return true;
+  }
+  if (g->slot_hi < kMaxSurfaces) {
+    *out = g->slot_hi++;
+    return true;
+  }
+  return false;
+}
+
+void free_slot(uint32_t slot_idx) {
+  hash_erase(g->s[slot_idx].id);
+  g->s[slot_idx].used = false;
+  g->s[slot_idx].dying = false;
+  g->free_slots[g->free_top++] = static_cast<uint16_t>(slot_idx);
 }
 
 // Room for `len` bytes in the surface RAM of `size` bytes, among the surfaces there (g->lock
@@ -414,8 +504,10 @@ bool ram_room(uint64_t len, uint64_t size, uint64_t* at) {
   // The parts taken, in order: few enough (kMaxSurfaces) to sort at each create.
   static thread_local std::vector<std::pair<uint64_t, uint64_t>> taken;
   taken.clear();
-  for (const auto& s : g->s)
+  for (uint32_t i = 0; i < g->slot_hi; ++i) {
+    const auto& s = g->s[i];
     if (s.used && s.in_ram) taken.emplace_back(s.ram_at, s.ram_len);
+  }
   std::sort(taken.begin(), taken.end());
   uint64_t from = 0;
   for (const auto& [start, bytes] : taken) {
@@ -430,9 +522,10 @@ bool ram_room(uint64_t len, uint64_t size, uint64_t* at) {
 // This process's mapping of surface id, as it is now.
 bool local(uint32_t id, Local* out) {
   std::lock_guard<std::mutex> hold(g_local_lock);
-  for (auto& l : g_local)
-    if (l.id == id) { *out = l; return true; }
-  return false;
+  auto it = g_local.find(id);
+  if (it == g_local.end()) return false;
+  *out = it->second;
+  return true;
 }
 
 uint64_t align(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
@@ -476,8 +569,11 @@ bool layout_rows(uint64_t width, uint64_t height, uint64_t ew, uint64_t eh, uint
 // its part of the surface RAM from `ram_at`.
 bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_ram = false, uint64_t ram_at = 0) {
   std::lock_guard<std::mutex> hold(g_local_lock);
-  for (auto& l : g_local)
-    if (l.id == id) { l.refs++; *out = l; return true; }
+  if (auto it = g_local.find(id); it != g_local.end()) {
+    it->second.refs++;
+    *out = it->second;
+    return true;
+  }
   char f[path::kMax + 64];
   uint64_t len = kStatePage + alloc_size;
   int fd = -1;
@@ -508,21 +604,19 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
     return false;
   }
   memobj::bump_maps_gen();
-  g_local.push_back({id, addr, len, 1, in_ram, ram_at});
-  *out = g_local.back();
+  auto it = g_local.emplace(id, Local{id, addr, len, 1, in_ram, ram_at}).first;
+  *out = it->second;
   return true;
 }
 
 bool detach(uint32_t id) {
   std::lock_guard<std::mutex> hold(g_local_lock);
-  for (size_t i = 0; i < g_local.size(); ++i) {
-    if (g_local[i].id != id) continue;
-    if (--g_local[i].refs > 0) return true;
-    vm::release(g_local[i].addr, g_local[i].len);
-    g_local.erase(g_local.begin() + static_cast<long>(i));
-    return true;
-  }
-  return false;
+  auto it = g_local.find(id);
+  if (it == g_local.end()) return false;
+  if (--it->second.refs > 0) return true;
+  vm::release(it->second.addr, it->second.len);
+  g_local.erase(it);
+  return true;
 }
 
 void drop_global(uint32_t id) {
@@ -535,7 +629,7 @@ void drop_global(uint32_t id) {
       gone = true;
       in_ram = s->in_ram, on_gpu = s->on_gpu, ram_at = s->ram_at, ram_len = s->ram_len;
       if (in_ram) s->dying = true;  // its part of the surface RAM stays its own for now
-      else s->used = false;
+      else free_slot(static_cast<uint32_t>(s - g->s));
     }
   }
   if (!gone) return;
@@ -563,8 +657,8 @@ void drop_global(uint32_t id) {
   if (gpu::surface_ram(&fd, &ram_size))
     fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, static_cast<off_t>(ram_at), static_cast<off_t>(ram_len));
   shm::Hold h(g->lock);
-  for (auto& s : g->s)
-    if (s.used && s.dying && s.id == id) s.used = false;
+  Surface* s = find_any(id);
+  if (s && s->used && s->dying) free_slot(static_cast<uint32_t>(s - g->s));
 }
 
 // The create/lookup reply ("lock result"): 0x88 bytes, then one 0x98-byte record per
@@ -808,6 +902,9 @@ void port_gone(uint32_t id) { drop_global(id); }
 void init() {
   if (!g) g = shm::make<Table>();
   g->next_id = 1;
+  g->slot_hi = 0;
+  g->free_top = 0;
+  memset(g->hash_slot, 0, sizeof(g->hash_slot));
 }
 
 // How many refused creates this process has logged: allocation failures, and the compressed
@@ -907,13 +1004,13 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       {
         shm::Hold h(g->lock);
         in_ram = in_ram && ram_room(ram_len, ram_size, &ram_at);
-        for (auto& s : g->s)
-          if (!s.used) {
-            id = g->next_id++;
-            if (!id) id = g->next_id++;
-            s = {true, id, 1, p, in_ram, false, false, ram_at, ram_len};
-            break;
-          }
+        uint32_t slot = 0;
+        if (alloc_slot(&slot)) {
+          id = g->next_id++;
+          while (!id || find_any(id)) id = g->next_id++;
+          g->s[slot] = {true, id, 1, p, in_ram, false, false, ram_at, ram_len};
+          hash_insert(id, slot);
+        }
       }
       if (!id) {
         create_failed("surface table full", p, kIOReturnNoMemory);

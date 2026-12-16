@@ -2,6 +2,8 @@
 
 package ios.isung.sebs;
 
+import android.os.Process;
+
 import java.io.DataInputStream;
 import java.io.File;
 import java.io.IOException;
@@ -154,7 +156,8 @@ final class PanelLink {
             }
         }
         if (refresh) sensors.refreshOrientation();
-        sendInput(true, nanos, packet(trackpad ? TRACKPAD : TOUCH).putInt(finger).putInt(phase).putFloat(x).putFloat(y));
+        sendInput20(true, nanos, trackpad ? TRACKPAD : TOUCH, finger, phase,
+                Float.floatToRawIntBits(x), Float.floatToRawIntBits(y));
     }
 
     /** An Apple Pencil stylus pose and sample (hostlink.h), taken at `nanos` of the monotonic clock. */
@@ -162,10 +165,10 @@ final class PanelLink {
                 float pressure, float tiltRad, float azimuthRad) {
         // Pack STYLUS_ATTR + STYLUS into one input payload so PanelOutbox emits TIME, pose,
         // and report contiguously in wire order without splitting across batches or threads.
-        ByteBuffer b = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(STYLUS_ATTR).putFloat(pressure).putFloat(tiltRad).putFloat(azimuthRad).putInt(flags)
-                .putInt(STYLUS).putInt(phase).putInt(flags).putFloat(x).putFloat(y);
-        sendInput(true, nanos, b);
+        sendInput40(true, nanos,
+                STYLUS_ATTR, Float.floatToRawIntBits(pressure), Float.floatToRawIntBits(tiltRad),
+                Float.floatToRawIntBits(azimuthRad), flags,
+                STYLUS, phase, flags, Float.floatToRawIntBits(x), Float.floatToRawIntBits(y));
     }
 
     /** Syncs iOS's device orientation sensor with Android's display rotation (0..3). */
@@ -184,23 +187,24 @@ final class PanelLink {
     }
     /** Pointer movement (relative pixels, or normalized 0..1 with POINTER_ABSOLUTE) and button mask. */
     void pointer(long nanos, int buttons, int flags, float x, float y) {
-        sendInput(true, nanos, packet(POINTER).putInt(buttons).putInt(flags).putFloat(x).putFloat(y));
+        sendInput20(true, nanos, POINTER, buttons, flags,
+                Float.floatToRawIntBits(x), Float.floatToRawIntBits(y));
     }
 
     /** A motion sensor's sample (MotionSensors), taken at `nanos` of the monotonic clock. */
     void sensor(long nanos, int sensor, float x, float y, float z) {
         // Drop frequent samples when the writer falls behind touches. Keep orientation
         // events since the next one may not arrive until the phone turns.
-        ByteBuffer b = packet(SENSOR).putInt(sensor).putFloat(x).putFloat(y).putFloat(z);
-        if (sensor == MotionSensors.ORIENTATION) sendInput(true, nanos, b);
-        else sendSensor(nanos, b);
+        int bx = Float.floatToRawIntBits(x);
+        int by = Float.floatToRawIntBits(y);
+        int bz = Float.floatToRawIntBits(z);
+        if (sensor == MotionSensors.ORIENTATION) sendInput20(true, nanos, SENSOR, sensor, bx, by, bz);
+        else sendSensor20(nanos, SENSOR, sensor, bx, by, bz);
     }
 
     /** Device motion: attitude x, y, z, w, rotation rate, user acceleration (hostlink.h). */
     void deviceMotion(long nanos, float[] m) {
-        ByteBuffer b = ByteBuffer.allocate(48).order(ByteOrder.LITTLE_ENDIAN).putInt(DEVICE_MOTION);
-        for (float v : m) b.putFloat(v);
-        sendSensor(nanos, b.putInt(0));
+        sendDeviceMotion(nanos, m);
     }
 
     void key(int usage, boolean down) {
@@ -209,15 +213,14 @@ final class PanelLink {
 
     /** Sends a HID key press/release on any usage page (0x07 keyboard, 0x0C consumer). */
     void hidKey(int page, int usage, boolean down) {
-        send(packet(KEY).putInt(page).putInt(usage).putInt(down ? 1 : 0).putInt(0));
+        send20(KEY, page, usage, down ? 1 : 0, 0);
     }
 
     // One outbox entry: a reconnect or batch boundary must not split the two key records.
     void tapReturn() {
-        ByteBuffer pair = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN);
-        pair.putInt(KEY).putInt(PAGE_KEYBOARD).putInt(USAGE_RETURN).putInt(1).putInt(0);
-        pair.putInt(KEY).putInt(PAGE_KEYBOARD).putInt(USAGE_RETURN).putInt(0).putInt(0);
-        send(pair);
+        sendInput40(false, 0,
+                KEY, PAGE_KEYBOARD, USAGE_RETURN, 1, 0,
+                KEY, PAGE_KEYBOARD, USAGE_RETURN, 0, 0);
     }
 
     /** The ring/silent switch's position: at ring, or at silent. Each new server is told it. */
@@ -229,7 +232,7 @@ final class PanelLink {
     }
 
     private void sendRinger() {  // the telephony page's Ringer key, down at ring
-        send(packet(KEY).putInt(0x0B).putInt(0x2E).putInt(ringer ? 1 : 0).putInt(0));
+        send20(KEY, 0x0B, 0x2E, ringer ? 1 : 0, 0);
     }
 
     /** A wheel's turn (a watch's Digital Crown), in a scroll event's units. */
@@ -238,29 +241,44 @@ final class PanelLink {
     }
 
     void wheel(float dy, float dx) {
-        send(packet(WHEEL).putFloat(dy).putFloat(dx).putInt(0).putInt(0));
+        send20(WHEEL, Float.floatToRawIntBits(dy), Float.floatToRawIntBits(dx), 0, 0);
     }
 
-    private static ByteBuffer packet(int magic) {
-        return ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(magic);
+    private void send20(int magic, int w1, int w2, int w3, int w4) {
+        sendInput20(false, 0, magic, w1, w2, w3, w4);
     }
 
-    private void send(ByteBuffer packet) {
-        sendInput(false, 0, packet);
-    }
-
-    private void sendInput(boolean hasTime, long nanos, ByteBuffer packet) {
+    private void sendInput20(boolean hasTime, long nanos, int w0, int w1, int w2, int w3, int w4) {
         synchronized (queueLock) {
             if (!running || socket == null) return;
-            outbox.enqueueInput(hasTime, nanos, packet.array());
+            outbox.enqueueInput20(hasTime, nanos, w0, w1, w2, w3, w4);
             queueLock.notify();
         }
     }
 
-    private void sendSensor(long nanos, ByteBuffer packet) {
+    private void sendInput40(boolean hasTime, long nanos,
+                             int w0, int w1, int w2, int w3, int w4,
+                             int w5, int w6, int w7, int w8, int w9) {
         synchronized (queueLock) {
             if (!running || socket == null) return;
-            if (outbox.enqueueSensor(nanos, packet.array())) {
+            outbox.enqueueInput40(hasTime, nanos, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9);
+            queueLock.notify();
+        }
+    }
+
+    private void sendSensor20(long nanos, int w0, int w1, int w2, int w3, int w4) {
+        synchronized (queueLock) {
+            if (!running || socket == null) return;
+            if (outbox.enqueueSensor20(nanos, w0, w1, w2, w3, w4)) {
+                queueLock.notify();
+            }
+        }
+    }
+
+    private void sendDeviceMotion(long nanos, float[] m) {
+        synchronized (queueLock) {
+            if (!running || socket == null) return;
+            if (outbox.enqueueDeviceMotion(nanos, DEVICE_MOTION, m)) {
                 queueLock.notify();
             }
         }
@@ -292,6 +310,7 @@ final class PanelLink {
     }
 
     private void readLoop() {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
         ByteBuffer cursorPixels = null;
         byte[] header = new byte[16];
         while (running) {
@@ -306,8 +325,8 @@ final class PanelLink {
                     }
                 }
                 // The pictures the GPU's host shows come as its buffers (DisplayLink), not here.
-                if (DisplayLink.LOADED) send(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0));
-                send(packet(CURSOR_OPT_IN).putInt(1).putInt(0).putInt(0).putInt(0));
+                if (DisplayLink.LOADED) send20(NO_PICTURES, 1, 0, 0, 0);
+                send20(CURSOR_OPT_IN, 1, 0, 0, 0);
                 sendRinger();
                 sensors.seedHostOrientation();
                 listener.onConnection(this, true);
@@ -366,6 +385,7 @@ final class PanelLink {
     }
 
     private void writeLoop() {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
         byte[] batch = new byte[1024];
         while (true) {
             int len;

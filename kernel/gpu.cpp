@@ -324,7 +324,7 @@ bool exchange(int fd, const gpulink::Request& rq, const void* struct_in, gpulink
 // A connection of this process's client for one call, the client opened at the first.
 // When require_open is true, returns -2 if the shared client has no open contexts (g_opens == 0).
 int take_connection(uint32_t* generation, bool require_open = false) {
-  std::lock_guard<std::mutex> hold(g_lock);
+  std::unique_lock<std::mutex> hold(g_lock);
   if (require_open && g_opens == 0) return -2;
   *generation = g_generation;
   if (!g_idle.empty()) {
@@ -333,6 +333,10 @@ int take_connection(uint32_t* generation, bool require_open = false) {
     g_busy.push_back(fd);
     return fd;
   }
+  uint32_t gen = g_generation;
+  uint32_t client = g_client;
+  uint64_t key = g_key;
+  if (client != 0) hold.unlock();
   int fd = dial();
   if (fd < 0) {
     logf("ikernel: the GPU's host at %s is gone (errno %d)", g_host.c_str(), errno);
@@ -340,24 +344,31 @@ int take_connection(uint32_t* generation, bool require_open = false) {
   }
   gpulink::Request rq{};
   rq.magic = gpulink::kMagic;
-  rq.op = g_client ? gpulink::kAttach : gpulink::kOpen;
-  rq.client = g_client;
-  rq.key = g_key;
+  rq.op = client ? gpulink::kAttach : gpulink::kOpen;
+  rq.client = client;
+  rq.key = key;
   gpulink::Reply rp{};
   std::vector<uint8_t> bytes;
   int region = -1;
-  if (!exchange(fd, rq, nullptr, rp, bytes, &region) || rp.result != 0 || (!g_client && region < 0)) {
+  if (!exchange(fd, rq, nullptr, rp, bytes, &region) || rp.result != 0 || (!client && region < 0)) {
     if (region >= 0) ::close(region);
     ::close(fd);
     return -1;
   }
-  if (!g_client) {
+  if (client != 0) {
+    hold.lock();
+    if (gen != g_generation || g_client != client || (require_open && g_opens == 0)) {
+      if (region >= 0) ::close(region);
+      ::close(fd);
+      return (require_open && g_opens == 0) ? -2 : -1;
+    }
+    if (region >= 0) ::close(region);
+  } else {
     g_client = rp.client;
     g_key = rp.key;
     g_region_fd = region;
-  } else if (region >= 0) {
-    ::close(region);
   }
+  *generation = g_generation;
   g_busy.push_back(fd);
   return fd;
 }

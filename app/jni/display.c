@@ -82,6 +82,7 @@ static uint32_t g_frame_width, g_frame_height;  // of the frame on the screen
 static int g_size_changed;                     // the frames' size is not the one last told
 static struct Buffer g_buffers[kBuffers];
 static int g_started;
+static int g_props_dirty = 1, g_geom_dirty = 1, g_vis_dirty = 1;
 static float g_rate;      // the pictures a second the layer gets at most (0: not said)
 static float g_rate_set;  // what the layer was last told
 static ASurfaceControl* g_cursor_control;
@@ -257,6 +258,12 @@ static void set_rate(ASurfaceTransaction* t) {
   }
 }
 
+static void tune_socket(int fd) {
+  int buf = 256 * 1024;
+  setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof buf);
+  setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof buf);
+}
+
 // Returns an errno value on failure. Sending a fence must not block SurfaceFlinger's callback.
 static int send_released(int fd, uint32_t seq, int fence) {
   struct DisplayPacket p = {kDisplayReleased, seq, fence >= 0 ? kDisplayReleaseFence : 0, 0, 0};
@@ -305,7 +312,13 @@ struct FrameRelease {
   uint32_t generation, seq;
   int forward_fence;
   int fence;
+  int pooled;
 };
+
+enum { kReleasePool = 32 };
+static struct FrameRelease g_release_pool[kReleasePool];
+static uint32_t g_release_used;
+static pthread_mutex_t g_release_pool_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // The generation check also covers a worker completing after the socket has been replaced.
 static int acknowledge(const struct FrameRelease* frame, int fence) {
@@ -327,8 +340,39 @@ static void abort_release(const struct FrameRelease* frame) {
 }
 
 static void free_release(struct FrameRelease* frame) {
-  if (frame->fence >= 0) close(frame->fence);
-  free(frame);
+  int pooled = frame->pooled;
+  int fence = frame->fence;
+  frame->fence = -1;
+  if (fence >= 0) close(fence);
+  if (pooled) {
+    size_t i = (size_t)(frame - g_release_pool);
+    pthread_mutex_lock(&g_release_pool_lock);
+    g_release_used &= ~(1u << i);
+    pthread_mutex_unlock(&g_release_pool_lock);
+  } else {
+    free(frame);
+  }
+}
+
+static struct FrameRelease* alloc_release(void) {
+  pthread_mutex_lock(&g_release_pool_lock);
+  uint32_t avail = ~g_release_used;
+  if (avail) {
+    int i = __builtin_ctz(avail);
+    g_release_used |= 1u << i;
+    pthread_mutex_unlock(&g_release_pool_lock);
+    struct FrameRelease* frame = &g_release_pool[i];
+    frame->pooled = 1;
+    frame->fence = -1;
+    return frame;
+  }
+  pthread_mutex_unlock(&g_release_pool_lock);
+  struct FrameRelease* frame = calloc(1, sizeof *frame);
+  if (frame) {
+    frame->pooled = 0;
+    frame->fence = -1;
+  }
+  return frame;
 }
 
 static void* release_after_fence(void* context) {
@@ -404,13 +448,15 @@ static void release_frame(uint32_t generation, uint32_t seq, int fence, int forw
     if (fence >= 0) close(fence);
     return;
   }
-  struct FrameRelease* frame = malloc(sizeof *frame);
+  struct FrameRelease* frame = alloc_release();
   if (!frame) {
     abort_release(&request);
     if (fence >= 0) close(fence);
     return;
   }
+  int pooled = frame->pooled;
   *frame = request;
+  frame->pooled = pooled;
   defer_release(frame);
 }
 
@@ -619,14 +665,16 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     if (ticket) g_on_commit(t, (void*)ticket, on_commit);
     SetBufferWithRelease set = buffer_release_api();
     if (set) {
-      struct FrameRelease* frame = malloc(sizeof *frame);
+      struct FrameRelease* frame = alloc_release();
       if (!frame) {
         ASurfaceTransaction_delete(t);
         release_frame(g_generation, seq, fence, (flags & kDisplayReleaseFences) != 0);
         return;
       }
-      *frame = (struct FrameRelease){.generation = g_generation, .seq = seq,
-                                     .forward_fence = (flags & kDisplayReleaseFences) != 0};
+      frame->generation = g_generation;
+      frame->seq = seq;
+      frame->forward_fence = (flags & kDisplayReleaseFences) != 0;
+      frame->fence = -1;
       set(t, g_layer->control, buffer, fence, frame, on_buffer_release);
       if (!g_on_screen || g_hidden) {  // the first frame, or the first since the host hid the layer
         struct Shown* shown = calloc(1, sizeof *shown);
@@ -651,20 +699,31 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
         release_frame(g_generation, g_on_screen_seq, -1, 0);
       }
     }
-    ASurfaceTransaction_setBufferTransparency(t, g_layer->control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
-    ASurfaceTransaction_setBufferDataSpace(t, g_layer->control, ADATASPACE_SRGB);
-    ARect source = {0, 0, (int32_t)width, (int32_t)height};
-    ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
-    if (g_width > 0 && g_height > 0)
-      ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, g_transform);
+    if (g_props_dirty) {
+      ASurfaceTransaction_setBufferTransparency(t, g_layer->control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
+      ASurfaceTransaction_setBufferDataSpace(t, g_layer->control, ADATASPACE_SRGB);
+      ASurfaceTransaction_setZOrder(t, g_layer->control, 1);
+      g_props_dirty = 0;
+    }
+    if (g_geom_dirty || width != g_frame_width || height != g_frame_height) {
+      ARect source = {0, 0, (int32_t)width, (int32_t)height};
+      ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
+      if (g_width > 0 && g_height > 0) {
+        ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, g_transform);
+        g_geom_dirty = 0;
+      }
+    }
+    if (!g_on_screen || g_hidden) g_vis_dirty = 1;
     g_on_screen = 1;
     g_hidden = 0;
     g_on_screen_seq = seq;
     if (width != g_frame_width || height != g_frame_height) g_size_changed = 1;
     g_frame_width = width, g_frame_height = height;
   }
-  set_shown(t);
-  ASurfaceTransaction_setZOrder(t, g_layer->control, 1);
+  if (g_vis_dirty) {
+    set_shown(t);
+    g_vis_dirty = 0;
+  }
   set_rate(t);
   ASurfaceTransaction_apply(t);
   ASurfaceTransaction_delete(t);
@@ -754,6 +813,7 @@ static void serve(int fd) {
         pthread_mutex_lock(&g_lock);
         g_hidden = 1;
         g_layer_shown = 0;
+        g_vis_dirty = 1;
         apply(NULL, 0, 0, -1, 0, 0);
         pthread_mutex_unlock(&g_lock);
         continue;
@@ -857,6 +917,7 @@ static void serve(int fd) {
   // out while no frame is coming (the app coming back to the front) reads it. The next frame is
   // news either way.
   g_size_changed = 1;
+  g_vis_dirty = 1;
   forget_buffers();
   apply(NULL, 0, 0, -1, 0, 0);  // the layer hides: what is under it shows
   pthread_mutex_unlock(&g_lock);
@@ -925,6 +986,7 @@ static void pin_to_perf_cores(void) {
 
 static void* listen_main(void* arg) {
   (void)arg;
+  pthread_setname_np(pthread_self(), "display-link");
   setpriority(PRIO_PROCESS, 0, -8);
   pin_to_perf_cores();
   pthread_mutex_lock(&g_lock);
@@ -947,6 +1009,7 @@ static void* listen_main(void* arg) {
       if (errno == EINTR) continue;
       break;
     }
+    tune_socket(fd);
     serve(fd);
   }
   close(ls);
@@ -1053,6 +1116,9 @@ JNIEXPORT void JNICALL Java_ios_isung_sebs_DisplayLink_setSurface(JNIEnv* env, j
         g_layer = calloc(1, sizeof *g_layer);
         g_layer->control = control;
         g_layer->holds = 1;
+        g_props_dirty = 1;
+        g_geom_dirty = 1;
+        g_vis_dirty = 1;
         g_cursor_control = ASurfaceControl_create(new_parent, "iDroid cursor");
         if (g_cursor_control && g_cursor_has_buffer && g_cursor_buffer) {
           ASurfaceTransaction* ct = ASurfaceTransaction_create();
@@ -1140,10 +1206,17 @@ JNIEXPORT void JNICALL Java_ios_isung_sebs_DisplayLink_setPanel(JNIEnv* env, jcl
       ARect source = {0, 0, (int32_t)g_frame_width, (int32_t)g_frame_height};
       ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
       ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, g_transform);
+      g_geom_dirty = 0;
+    } else {
+      g_geom_dirty = 1;
     }
     set_shown(t);
+    g_vis_dirty = 0;
     ASurfaceTransaction_apply(t);
     ASurfaceTransaction_delete(t);
+  } else {
+    g_geom_dirty = 1;
+    g_vis_dirty = 1;
   }
   pthread_mutex_unlock(&g_lock);
 }
@@ -1160,8 +1233,11 @@ JNIEXPORT void JNICALL Java_ios_isung_sebs_DisplayLink_setAlpha(JNIEnv* env, jcl
     if (g_layer) {
       ASurfaceTransaction* t = ASurfaceTransaction_create();
       set_shown(t);
+      g_vis_dirty = 0;
       ASurfaceTransaction_apply(t);
       ASurfaceTransaction_delete(t);
+    } else {
+      g_vis_dirty = 1;
     }
   }
   pthread_mutex_unlock(&g_lock);

@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -21,6 +22,12 @@
 #include "../kernel/display_link.h"
 
 enum { kMaxFds = 64 };
+
+static void tune_socket(int fd) {
+  int buf = 256 * 1024;
+  setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof buf);
+  setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof buf);
+}
 
 // A fence the app handed us can hit the relay's own limit on descriptors in flight.
 // The relay has its own thread, so settle that fence before forwarding the release.
@@ -88,7 +95,9 @@ int main(int argc, char** argv) {
     fprintf(stderr, "usage: %s FD\n", argv[0]);
     return 2;
   }
+  setpriority(PRIO_PROCESS, 0, -8);
   int host = atoi(argv[1]);
+  tune_socket(host);
   struct sockaddr_un sa = {0};
   sa.sun_family = AF_UNIX;
   const size_t n = strlen(IDROID_DISPLAY_LINK_NAME);
@@ -98,6 +107,7 @@ int main(int argc, char** argv) {
     int app = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     if (app < 0) return 1;
     if (connect(app, (struct sockaddr*)&sa, length) == 0) {
+      tune_socket(app);
       struct pollfd p[2] = {{host, POLLIN, 0}, {app, POLLIN, 0}};
       int up = 1;
       while (up) {

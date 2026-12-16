@@ -23,8 +23,10 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -46,8 +48,8 @@ class DisplayOut {
   // `say` writes a line of the host's log.
   explicit DisplayOut(void (*say)(const char* fmt, ...)) : say_(say) {}
 
-  bool start(uint32_t width, uint32_t height, const std::string& relay) {
-    width_ = width, height_ = height, relay_ = relay;
+  bool start(uint32_t width, uint32_t height, const std::string& relay, bool verbose = false) {
+    width_ = width, height_ = height, relay_ = relay, verbose_ = verbose;
     const char* drv = getenv("IDROID_VULKAN_DRIVER_NAME");
     panvk_ = drv && strcmp(drv, "libvulkan_panfrost.so") == 0;
     reader_ = make_reader(&window_);
@@ -146,7 +148,8 @@ class DisplayOut {
       if (replaced) {
         discard = reader_;
         reader_ = next;
-        held_.clear();  // AImageReader_delete also deletes each acquired image.
+        memset(held_, 0, sizeof held_);
+        held_count_ = 0;  // AImageReader_delete also deletes each acquired image.
         retired_ = false;
       }
       drop = take_fallback_buffers_locked(discard);
@@ -215,124 +218,145 @@ class DisplayOut {
 
   // The reader's thread: a frame the library presented.
   void image_available(AImageReader* source) {
-    std::lock_guard<std::mutex> send_hold(send_lock_);
-    std::unique_lock<std::mutex> hold(lock_);
-    if (source == reader_ && held_.size() == kImages) {
-      // SurfaceFlinger may still be scanning out the oldest image.
-      ++waited_;
-      image_released_.wait(hold, [&] { return held_.size() < kImages || retired_ || source != reader_; });
+    static thread_local bool reader_boosted = false;
+    if (!reader_boosted) {
+      reader_boosted = true;
+      setpriority(PRIO_PROCESS, 0, -8);
     }
-    // The new producer may draw before the replacement call returns. Drain its
-    // frames while there is no link. Never acquire from the retired reader.
-    if (source != next_reader_ && (source != reader_ || retired_)) return;
-    AImage* image = nullptr;
-    int fence = -1;
-    media_status_t r = AImageReader_acquireNextImageAsync(source, &image, &fence);
-    if (r != AMEDIA_OK || !image) {
-      if (++failures_ <= 5) say_("the display: no image of a presented frame (%d)", r);
-      return;
-    }
-    // PanVK's acquire fence is not always signalled cleanly across MediaTek SurfaceFlinger;
-    // wait here without holding lock_ so release ACKs and presents are never stalled.
-    if (panvk_ && fence >= 0) {
-      hold.unlock();
-      pollfd p = {fence, POLLIN, 0};
-      int waited;
-      do {
-        p.revents = 0;
-        waited = poll(&p, 1, 200);
-      } while (waited < 0 && errno == EINTR);
-      hold.lock();
-      if (waited <= 0 || !(p.revents & POLLIN)) {
-        if (++failures_ <= 5) say_("the display: PanVK acquire fence did not signal (%d)", waited);
+    char stats_line[256] = {};
+    {
+      std::lock_guard<std::mutex> send_hold(send_lock_);
+      std::unique_lock<std::mutex> hold(lock_);
+      if (source == reader_ && held_count_ == kImages) {
+        // SurfaceFlinger may still be scanning out the oldest image.
+        ++waited_;
+        image_released_.wait(hold, [&] { return held_count_ < kImages || retired_ || source != reader_; });
+      }
+      // The new producer may draw before the replacement call returns. Drain its
+      // frames while there is no link. Never acquire from the retired reader.
+      if (source != next_reader_ && (source != reader_ || retired_)) return;
+      AImage* image = nullptr;
+      int fence = -1;
+      media_status_t r = AImageReader_acquireNextImageAsync(source, &image, &fence);
+      if (r != AMEDIA_OK || !image) {
+        if (++failures_ <= 5) say_("the display: no image of a presented frame (%d)", r);
+        return;
+      }
+      // PanVK's acquire fence is not always signalled cleanly across MediaTek SurfaceFlinger;
+      // wait here without holding lock_ so release ACKs and presents are never stalled.
+      if (panvk_ && fence >= 0) {
+        hold.unlock();
+        pollfd p = {fence, POLLIN, 0};
+        int waited;
+        do {
+          p.revents = 0;
+          waited = poll(&p, 1, 200);
+        } while (waited < 0 && errno == EINTR);
+        hold.lock();
+        if (waited <= 0 || !(p.revents & POLLIN)) {
+          if (++failures_ <= 5) say_("the display: PanVK acquire fence did not signal (%d)", waited);
+          AImage_deleteAsync(image, fence);
+          ++dropped_;
+          return;
+        }
+        close(fence);
+        fence = -1;
+      }
+      AHardwareBuffer* buffer = nullptr;
+      if (link_ < 0 || !showing_ || hidden_ || AImage_getHardwareBuffer(image, &buffer) != AMEDIA_OK || !buffer) {
         AImage_deleteAsync(image, fence);
         ++dropped_;
         return;
       }
-      close(fence);
-      fence = -1;
-    }
-    AHardwareBuffer* buffer = nullptr;
-    if (link_ < 0 || !showing_ || hidden_ || AImage_getHardwareBuffer(image, &buffer) != AMEDIA_OK || !buffer) {
-      AImage_deleteAsync(image, fence);
-      ++dropped_;
-      return;
-    }
-    const uint64_t id = buffer_id_locked(source, buffer);
-    if (!id) {
-      // A transient platform error must not mix native and generated IDs.
-      if (++failures_ <= 5) say_("the display: cannot get a buffer ID");
-      AImage_deleteAsync(image, fence);
-      ++dropped_;
-      return;
-    }
-    const int link = link_;
-    const bool need_buffer = !sent_.count(id);
-    const bool rel_fences = release_fences_;
-    const uint32_t seq = ++seq_;
-    // Release lock_ across blocking socket I/O so link_loop() can process release ACKs
-    // and note_presented() never stalls on socket backpressure. send_lock_ keeps link alive.
-    hold.unlock();
-    bool ok = true;
-    if (need_buffer) {
-      AHardwareBuffer_Desc d = {};
-      AHardwareBuffer_describe(buffer, &d);
-      DisplayPacket p = {kDisplayBuffer, static_cast<uint32_t>(id), static_cast<uint32_t>(id >> 32), d.width,
-                         d.height};
-      ok = send(link, &p, sizeof p, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof p) &&
-           AHardwareBuffer_sendHandleToUnixSocket(buffer, link) == 0;
-    }
-    if (ok) {
-      DisplayPacket p = {kDisplayFrame, static_cast<uint32_t>(id), static_cast<uint32_t>(id >> 32), seq,
-                         (fence >= 0 ? kDisplayAcquireFence : 0u) |
-                             (rel_fences ? kDisplayReleaseFences : 0u)};
-      iovec iov = {&p, sizeof p};
-      msghdr msg = {};
-      msg.msg_iov = &iov;
-      msg.msg_iovlen = 1;
-      alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))] = {};
-      if (fence >= 0) {
-        msg.msg_control = control;
-        msg.msg_controllen = sizeof control;
-        cmsghdr* cm = CMSG_FIRSTHDR(&msg);
-        cm->cmsg_level = SOL_SOCKET;
-        cm->cmsg_type = SCM_RIGHTS;
-        cm->cmsg_len = CMSG_LEN(sizeof(int));
-        memcpy(CMSG_DATA(cm), &fence, sizeof(int));
+      const uint64_t id = buffer_id_locked(source, buffer);
+      if (!id) {
+        // A transient platform error must not mix native and generated IDs.
+        if (++failures_ <= 5) say_("the display: cannot get a buffer ID");
+        AImage_deleteAsync(image, fence);
+        ++dropped_;
+        return;
       }
-      ok = sendmsg(link, &msg, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof p);
+      const int link = link_;
+      const bool need_buffer = !sent_.count(id);
+      const bool rel_fences = release_fences_;
+      const uint32_t seq = ++seq_;
+      // Release lock_ across blocking socket I/O so link_loop() can process release ACKs
+      // and note_presented() never stalls on socket backpressure. send_lock_ keeps link alive.
+      hold.unlock();
+      bool ok = true;
+      if (need_buffer) {
+        AHardwareBuffer_Desc d = {};
+        AHardwareBuffer_describe(buffer, &d);
+        DisplayPacket p = {kDisplayBuffer, static_cast<uint32_t>(id), static_cast<uint32_t>(id >> 32), d.width,
+                           d.height};
+        ok = send(link, &p, sizeof p, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof p) &&
+             AHardwareBuffer_sendHandleToUnixSocket(buffer, link) == 0;
+      }
+      if (ok) {
+        DisplayPacket p = {kDisplayFrame, static_cast<uint32_t>(id), static_cast<uint32_t>(id >> 32), seq,
+                           (fence >= 0 ? kDisplayAcquireFence : 0u) |
+                               (rel_fences ? kDisplayReleaseFences : 0u)};
+        iovec iov = {&p, sizeof p};
+        msghdr msg = {};
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))] = {};
+        if (fence >= 0) {
+          msg.msg_control = control;
+          msg.msg_controllen = sizeof control;
+          cmsghdr* cm = CMSG_FIRSTHDR(&msg);
+          cm->cmsg_level = SOL_SOCKET;
+          cm->cmsg_type = SCM_RIGHTS;
+          cm->cmsg_len = CMSG_LEN(sizeof(int));
+          memcpy(CMSG_DATA(cm), &fence, sizeof(int));
+        }
+        ok = sendmsg(link, &msg, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof p);
+      }
+      hold.lock();
+      if (!ok) {
+        // An IDBF header may have arrived without its handle. Restart the packet stream.
+        shutdown(link, SHUT_RDWR);
+        AImage_deleteAsync(image, fence);
+        ++dropped_;
+        return;
+      }
+      if (fence >= 0) close(fence);
+      if (need_buffer && link_ == link) sent_.insert(id);
+      held_put_locked(seq, image);
+      ++frames_;
+      const double t = now();
+      if (!since_) since_ = t;
+      if (t - since_ >= 1.0) {
+        if (verbose_ || dropped_ > 0 || waited_ > 0) {
+          snprintf(stats_line, sizeof stats_line,
+                   "the display: %u frames to the app in %.2f s (%u presents asked, %u released, %u dropped, %u waits "
+                   "for release, %zu held)",
+                   frames_, t - since_, presented_, released_, dropped_, waited_, held_count_);
+        }
+        reset_counts_locked(t);
+      }
     }
-    hold.lock();
-    if (!ok) {
-      // An IDBF header may have arrived without its handle. Restart the packet stream.
-      shutdown(link, SHUT_RDWR);
-      AImage_deleteAsync(image, fence);
-      ++dropped_;
-      return;
-    }
-    if (fence >= 0) close(fence);
-    if (need_buffer && link_ == link) sent_.insert(id);
-    held_[seq] = image;
-    ++frames_;
-    const double t = now();
-    if (!since_) since_ = t;
-    if (t - since_ >= 1.0) {
-      say_("the display: %u frames to the app in %.2f s (%u presents asked, %u released, %u dropped, %u waits "
-          "for release, %zu held)",
-          frames_, t - since_, presented_, released_, dropped_, waited_, held_.size());
-      reset_counts_locked(t);
-    }
+    if (stats_line[0]) say_("%s", stats_line);
+  }
+
+  static void tune_socket(int fd) {
+    int buf = 256 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof buf);
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof buf);
   }
 
   // The relay, for as long as it lives, again and again: the app may come and go.
   void link_loop() {
     pthread_setname_np(pthread_self(), "display-link");
+    setpriority(PRIO_PROCESS, 0, -8);
     for (;;) {
       int sv[2];
       if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
         say_("the display: no socket pair (%s)", strerror(errno));
         return;
       }
+      tune_socket(sv[0]);
+      tune_socket(sv[1]);
       const std::string command = "exec " + relay_ + " " + std::to_string(sv[1]);
       const pid_t pid = fork();
       if (pid == 0) {
@@ -385,27 +409,35 @@ class DisplayOut {
           if (n > 0) say_("the display: incomplete release packet");
           break;
         }
-        std::lock_guard<std::mutex> hold(lock_);
-        if (released) {
-          auto it = held_.find(p.a);
-          if (it != held_.end()) {
-            AImage_deleteAsync(it->second, fence);
-            fence = -1;
-            held_.erase(it);
-            image_released_.notify_one();
-            ++released_;
+        AImage* released_img = nullptr;
+        const char* showing_msg = nullptr;
+        {
+          std::lock_guard<std::mutex> hold(lock_);
+          if (released) {
+            released_img = held_take_locked(p.a);
+            if (released_img) {
+              image_released_.notify_one();
+              ++released_;
+            }
+          } else if (p.magic == kDisplayShowing) {
+            // Older APKs can acknowledge a buffer while SurfaceFlinger still uses it.
+            const bool compatible = p.c == kDisplayVersion;
+            const bool showing = compatible && p.a != 0;
+            if (showing != showing_) {
+              showing_msg = showing ? "the display: the app shows it" : "the display: the app has no surface";
+            }
+            // Losing the layer does not release submitted images. The app can still acknowledge them.
+            release_fences_ = compatible && p.b != 0;
+            // 重新取得显示层后从首帧开始计时，同一层的重复通知保留当前统计。
+            if (showing && !showing_) reset_counts_locked(0);
+            showing_ = showing;
           }
-        } else if (p.magic == kDisplayShowing) {
-          // Older APKs can acknowledge a buffer while SurfaceFlinger still uses it.
-          const bool compatible = p.c == kDisplayVersion;
-          const bool showing = compatible && p.a != 0;
-          if (showing != showing_) say_("the display: the app %s", showing ? "shows it" : "has no surface");
-          // Losing the layer does not release submitted images. The app can still acknowledge them.
-          release_fences_ = compatible && p.b != 0;
-          // 重新取得显示层后从首帧开始计时，同一层的重复通知保留当前统计。
-          if (showing && !showing_) reset_counts_locked(0);
-          showing_ = showing;
         }
+        if (released_img) {
+          AImage_deleteAsync(released_img, fence);
+          fence = -1;
+        }
+        if (showing_msg) say_("%s", showing_msg);
         if (fence >= 0) close(fence);
       }
       // Wake any producer send and any buffer-release wait before taking send_lock_ and closing the link.
@@ -415,7 +447,7 @@ class DisplayOut {
         std::lock_guard<std::mutex> hold(lock_);
         was_showing = showing_;
         showing_ = false;
-        retired_ = !held_.empty();
+        retired_ = held_count_ != 0;
         image_released_.notify_all();
       }
       std::vector<AHardwareBuffer*> drop;
@@ -430,7 +462,7 @@ class DisplayOut {
         sent_.clear();
         drop = take_fallback_buffers_locked(nullptr);
         // Keep unresolved images acquired while this producer still owns the queue.
-        retired = retired_ = !held_.empty();
+        retired = retired_ = held_count_ != 0;
         image_released_.notify_all();
       }
       release_buffers(drop);
@@ -458,10 +490,31 @@ class DisplayOut {
     }
   }
 
+  void held_put_locked(uint32_t seq, AImage* image) {
+    if (held_count_ < kImages) {
+      held_[held_count_++] = {seq, image};
+      return;
+    }
+    AImage_deleteAsync(image, -1);
+  }
+
+  AImage* held_take_locked(uint32_t seq) {
+    for (size_t i = 0; i < held_count_; ++i) {
+      if (held_[i].seq == seq) {
+        AImage* img = held_[i].image;
+        held_[i] = held_[--held_count_];
+        held_[held_count_] = {};
+        return img;
+      }
+    }
+    return nullptr;
+  }
+
   void (*say_)(const char* fmt, ...);
   uint32_t width_ = 0, height_ = 0;
   std::string relay_;
   bool panvk_ = false;
+  bool verbose_ = false;
   ANativeWindow* window_ = nullptr;  // initial window, for graphics device creation only
 
   std::mutex send_lock_;  // serializes socket sends; lock order: send_lock_ -> lock_
@@ -477,7 +530,12 @@ class DisplayOut {
   std::set<uint64_t> sent_;          // the buffers this link's app knows
   std::map<std::pair<AImageReader*, AHardwareBuffer*>, uint64_t> fallback_ids_;
   uint64_t next_fallback_id_ = 1;
-  std::map<uint32_t, AImage*> held_;  // the frames the app has, by sequence
+  struct HeldImage {
+    uint32_t seq;
+    AImage* image;
+  };
+  HeldImage held_[kImages] = {};  // the frames the app has, by sequence
+  size_t held_count_ = 0;
   uint32_t seq_ = 0;
   double since_ = 0;
   uint32_t frames_ = 0, presented_ = 0, released_ = 0, dropped_ = 0, waited_ = 0, failures_ = 0;
