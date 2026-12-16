@@ -1879,8 +1879,9 @@ static inline enum AdhocSignResult adhoc_sign_file_info(const char* path, const 
 // ---- An app's entitlements ------------------------------------------------------------------
 
 // The entitlements a development signature gives an app whose team is `team`: its
-// application identifier, TEAM.BUNDLE_ID, which is also its one keychain access group,
-// and its team identifier. Returns the XML plist and its DER encoding (malloc'd) or false.
+// application identifier, TEAM.BUNDLE_ID (also its keychain access group), default CloudKit
+// container identifier (iCloud.BUNDLE_ID) and CloudKit service, and its team identifier.
+// Returns the XML plist and its DER encoding (malloc'd) or false.
 static inline bool adhoc_app_entitlements(const char* team, const char* bundle_id, uint8_t** xml,
                                           size_t* xml_len, uint8_t** der, size_t* der_len) {
   *xml = *der = NULL;
@@ -1888,8 +1889,15 @@ static inline bool adhoc_app_entitlements(const char* team, const char* bundle_i
   if (!team || !team[0] || !bundle_id || !bundle_id[0]) return false;
   size_t app_len = strlen(team) + 1u + strlen(bundle_id) + 1u;
   char* app = (char*)malloc(app_len);
-  if (!app) return false;
+  size_t ck_len = 7u + strlen(bundle_id) + 1u;
+  char* ck = (char*)malloc(ck_len);
+  if (!app || !ck) {
+    free(app);
+    free(ck);
+    return false;
+  }
   snprintf(app, app_len, "%s.%s", team, bundle_id);
+  snprintf(ck, ck_len, "iCloud.%s", bundle_id);
 
   struct AdhocBytes x = {NULL, 0, 0, false};
   adhoc_bytes_str(&x,
@@ -1899,23 +1907,43 @@ static inline bool adhoc_app_entitlements(const char* team, const char* bundle_i
                   "<plist version=\"1.0\">\n<dict>\n"
                   "\t<key>application-identifier</key>\n\t<string>");
   adhoc_bytes_xml_text(&x, app);
-  adhoc_bytes_str(&x, "</string>\n\t<key>com.apple.developer.team-identifier</key>\n\t<string>");
+  adhoc_bytes_str(&x,
+                  "</string>\n\t<key>com.apple.developer.icloud-container-identifiers</key>\n"
+                  "\t<array>\n\t\t<string>");
+  adhoc_bytes_xml_text(&x, ck);
+  adhoc_bytes_str(&x,
+                  "</string>\n\t</array>\n\t<key>com.apple.developer.icloud-services</key>\n"
+                  "\t<array>\n\t\t<string>CloudKit</string>\n\t</array>\n"
+                  "\t<key>com.apple.developer.team-identifier</key>\n\t<string>");
   adhoc_bytes_xml_text(&x, team);
   adhoc_bytes_str(&x, "</string>\n\t<key>keychain-access-groups</key>\n\t<array>\n\t\t<string>");
   adhoc_bytes_xml_text(&x, app);
   adhoc_bytes_str(&x, "</string>\n\t</array>\n</dict>\n</plist>\n");
 
   // The dictionary's entries in key order, as CoreEntitlements looks them up.
-  struct AdhocBytes v = {NULL, 0, 0, false}, dict = v, groups = v, body = v, d = v;
+  struct AdhocBytes v = {NULL, 0, 0, false}, dict = v, arr = v, body = v, d = v;
   adhoc_bytes_der_string(&v, app);
   adhoc_bytes_der_entry(&dict, "application-identifier", &v);
+  v.len = 0;
+  arr.len = 0;
+  adhoc_bytes_der_string(&arr, ck);
+  adhoc_bytes_der(&v, 0x30u, arr.data, arr.len);
+  if (arr.failed) v.failed = true;
+  adhoc_bytes_der_entry(&dict, "com.apple.developer.icloud-container-identifiers", &v);
+  v.len = 0;
+  arr.len = 0;
+  adhoc_bytes_der_string(&arr, "CloudKit");
+  adhoc_bytes_der(&v, 0x30u, arr.data, arr.len);
+  if (arr.failed) v.failed = true;
+  adhoc_bytes_der_entry(&dict, "com.apple.developer.icloud-services", &v);
   v.len = 0;
   adhoc_bytes_der_string(&v, team);
   adhoc_bytes_der_entry(&dict, "com.apple.developer.team-identifier", &v);
   v.len = 0;
-  adhoc_bytes_der_string(&groups, app);
-  adhoc_bytes_der(&v, 0x30u, groups.data, groups.len);  // SEQUENCE of the groups
-  if (groups.failed) v.failed = true;
+  arr.len = 0;
+  adhoc_bytes_der_string(&arr, app);
+  adhoc_bytes_der(&v, 0x30u, arr.data, arr.len);  // SEQUENCE of the groups
+  if (arr.failed) v.failed = true;
   adhoc_bytes_der_entry(&dict, "keychain-access-groups", &v);
   static const uint8_t kVersion[] = {0x02u, 0x01u, 0x01u};  // INTEGER 1
   adhoc_bytes_put(&body, kVersion, sizeof kVersion);
@@ -1924,9 +1952,10 @@ static inline bool adhoc_app_entitlements(const char* team, const char* bundle_i
   adhoc_bytes_der(&d, 0x70u, body.data, body.len);     // [APPLICATION 16]
   if (body.failed) d.failed = true;
   free(app);
+  free(ck);
   free(v.data);
   free(dict.data);
-  free(groups.data);
+  free(arr.data);
   free(body.data);
   if (x.failed || d.failed) {
     free(x.data);

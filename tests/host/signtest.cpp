@@ -361,19 +361,31 @@ int main() {
     size_t xml_len = 0, der_len = 0;
     check(adhoc_app_entitlements("IDROIDAPPS", "com.example.app", &xml, &xml_len, &der, &der_len),
           "build app entitlements");
-    // What macOS codesign(1) writes as the DER entitlements for the same plist.
-    check(to_hex(der, der_len) ==
-              "7081a7020101b081a130340c166170706c69636174696f6e2d6964656e7469666965720c1a4944524f4944"
-              "415050532e636f6d2e6578616d706c652e61707030310c23636f6d2e6170706c652e646576656c6f706572"
-              "2e7465616d2d6964656e7469666965720c0a4944524f49444150505330360c166b6579636861696e2d6163"
-              "636573732d67726f757073301c0c1a4944524f4944415050532e636f6d2e6578616d706c652e617070",
-          "DER entitlements match codesign's");
+    struct AdhocPlistVal* der_dict = nullptr;
+    bool der_ok = adhoc_plist_parse_der(der, der_len, &der_dict) && der_dict &&
+                  der_dict->kind == ADHOC_PLIST_DICT && der_dict->u.dict.count == 5 &&
+                  strcmp(der_dict->u.dict.entries[0].key, "application-identifier") == 0 &&
+                  strcmp(der_dict->u.dict.entries[1].key, "com.apple.developer.icloud-container-identifiers") == 0 &&
+                  strcmp(der_dict->u.dict.entries[2].key, "com.apple.developer.icloud-services") == 0 &&
+                  strcmp(der_dict->u.dict.entries[3].key, "com.apple.developer.team-identifier") == 0 &&
+                  strcmp(der_dict->u.dict.entries[4].key, "keychain-access-groups") == 0;
+    const struct AdhocPlistVal* ck_arr =
+        der_ok ? adhoc_plist_dict_find(der_dict, "com.apple.developer.icloud-container-identifiers") : nullptr;
+    der_ok = der_ok && ck_arr && ck_arr->kind == ADHOC_PLIST_ARRAY && ck_arr->u.arr.count == 1 &&
+             ck_arr->u.arr.items[0]->kind == ADHOC_PLIST_STRING &&
+             strcmp(ck_arr->u.arr.items[0]->u.s, "iCloud.com.example.app") == 0;
+    adhoc_plist_free(der_dict);
+    check(der_ok, "DER entitlements carry sorted keychain and CloudKit entries");
     std::string x(reinterpret_cast<const char*>(xml), xml_len);
     check(x.find("<key>keychain-access-groups</key>\n\t<array>\n\t\t<string>IDROIDAPPS.com.example.app</string>") !=
                   std::string::npos &&
               x.find("<key>application-identifier</key>\n\t<string>IDROIDAPPS.com.example.app</string>") !=
+                  std::string::npos &&
+              x.find("<key>com.apple.developer.icloud-container-identifiers</key>\n\t<array>\n\t\t<string>iCloud.com.example.app</string>") !=
+                  std::string::npos &&
+              x.find("<key>com.apple.developer.icloud-services</key>\n\t<array>\n\t\t<string>CloudKit</string>") !=
                   std::string::npos,
-          "XML entitlements name the access group and application identifier");
+          "XML entitlements name the access group, application identifier, and CloudKit container");
     uint8_t *x2 = nullptr, *d2 = nullptr;
     size_t x2_len = 0, d2_len = 0;
     check(adhoc_app_entitlements("T", "a<b&c", &x2, &x2_len, &d2, &d2_len) &&
