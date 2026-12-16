@@ -1626,6 +1626,17 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
+    private final float[] touchPt = new float[2];
+
+    private static void applyPanelTurn(float u, float v, int q, float[] out) {
+        switch (q & 3) {
+            case 1:  out[0] = 1f - v; out[1] = u;      break;
+            case 2:  out[0] = 1f - u; out[1] = 1f - v; break;
+            case 3:  out[0] = v;      out[1] = 1f - u; break;
+            default: out[0] = u;      out[1] = v;      break;
+        }
+    }
+
     /** Maps Android view coordinates (px, py) into iOS portrait panel coordinates [0..1]x[0..1]. */
     private boolean mapToPanel(float px, float py, float[] out) {
         float u, v;
@@ -1646,20 +1657,14 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 q = quarterTurns;
             }
         }
-        switch (q & 3) {
-            case 1:  out[0] = 1f - v; out[1] = u;      break;
-            case 2:  out[0] = 1f - u; out[1] = 1f - v; break;
-            case 3:  out[0] = v;      out[1] = 1f - u; break;
-            default: out[0] = u;      out[1] = v;      break;
-        }
+        applyPanelTurn(u, v, q, out);
         return true;
     }
 
     private void send(long nanos, int finger, int phase, float px, float py) {
-        float[] pt = new float[2];
-        if (!mapToPanel(px, py, pt)) return;
-        fingerX[finger] = pt[0];
-        fingerY[finger] = pt[1];
+        if (!mapToPanel(px, py, touchPt)) return;
+        fingerX[finger] = touchPt[0];
+        fingerY[finger] = touchPt[1];
         link.touch(nanos, finger, phase, fingerX[finger], fingerY[finger], relativeTouch);
     }
 
@@ -2046,6 +2051,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         if (mac && handleMouseEvent(e, getWidth(), getHeight())) return true;
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e);
         noteEdge(e);  // before the pose: the edge is this screen's, not the turned panel's
         android.graphics.Matrix back = null;
         if (canPose()) {  // the GPU's layer lies flat, whatever the pose was when it came
@@ -2110,9 +2116,32 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 }
                 break;
             }
-            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_MOVE: {
                 // Every sample the system batched, so fast swipes keep their shape, each with
                 // its own time and in the order of those: they all arrive in one moment.
+                final boolean moveTrackpad;
+                final int moveVw, moveVh, moveQ;
+                final float moveAspect, moveLeft, moveTop, moveSw, moveSh;
+                synchronized (lock) {
+                    moveTrackpad = mac && externalHolder != null;
+                    if (moveTrackpad) {
+                        moveVw = getWidth();
+                        moveVh = getHeight();
+                        moveAspect = screen.width() > 0 && screen.height() > 0
+                                ? screen.width() / screen.height() : defaultAspect;
+                        moveQ = 0;
+                        moveLeft = moveTop = moveSw = moveSh = 0f;
+                    } else {
+                        moveVw = moveVh = 0;
+                        moveAspect = 0f;
+                        moveLeft = screen.left;
+                        moveTop = screen.top;
+                        moveSw = screen.width();
+                        moveSh = screen.height();
+                        moveQ = quarterTurns;
+                    }
+                }
+                if (moveTrackpad && (moveVw <= 0 || moveVh <= 0)) break;
                 for (int h = 0; h <= e.getHistorySize(); ++h) {
                     boolean last = h == e.getHistorySize();
                     long at = last ? timeOf(e) : timeOf(e, h);
@@ -2125,11 +2154,24 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                         }
                         int f = fingerOf(e.getPointerId(i), false);
                         if (f < 0) continue;
-                        if (last) send(at, f, PanelLink.MOVE, e.getX(i), e.getY(i));
-                        else send(at, f, PanelLink.MOVE, e.getHistoricalX(i, h), e.getHistoricalY(i, h));
+                        float px = last ? e.getX(i) : e.getHistoricalX(i, h);
+                        float py = last ? e.getY(i) : e.getHistoricalY(i, h);
+                        float u, v;
+                        if (moveTrackpad) {
+                            u = clamp01(ExternalTrackpad.normalizeX(px, moveVw, moveVh, moveAspect));
+                            v = clamp01(ExternalTrackpad.normalizeY(py, moveVw, moveVh, moveAspect));
+                        } else {
+                            u = moveSw > 0f ? clamp01((px - moveLeft) / moveSw) : 0.5f;
+                            v = moveSh > 0f ? clamp01((py - moveTop) / moveSh) : 0.5f;
+                        }
+                        applyPanelTurn(u, v, moveQ, touchPt);
+                        fingerX[f] = touchPt[0];
+                        fingerY[f] = touchPt[1];
+                        link.touch(at, f, PanelLink.MOVE, fingerX[f], fingerY[f], relativeTouch);
                     }
                 }
                 break;
+            }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP: {
                 int i = e.getActionIndex();

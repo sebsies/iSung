@@ -268,10 +268,10 @@ class GpuPerf {
   }
 
   // Places one newly started/named thread immediately without waiting for the 500 ms /proc scan.
-  void place_thread(int32_t tid, const std::string& comm) {
+  bool place_thread(int32_t tid, const std::string& comm) {
     std::lock_guard<std::mutex> hold(lock_);
     plan_locked();
-    place_thread_locked(tid, comm);
+    return place_thread_locked(tid, comm);
   }
 
   // Each thread of this process whose work is a frame's or a shader compiler's. QueueCreate
@@ -309,17 +309,19 @@ class GpuPerf {
   const GpuPlan& plan() const { return plan_; }
 
  private:
-  void place_thread_locked(int32_t tid, const std::string& comm) {
+  bool place_thread_locked(int32_t tid, const std::string& comm) {
     const bool frame = is_frame_thread(comm);
     const bool compile = !frame && is_compile_thread(comm);
-    if (!frame && !compile) return;
+    if (!frame && !compile) return false;
     auto it = boosted_.find(tid);
-    if (it != boosted_.end() && it->second == comm) return;
+    if (it != boosted_.end() && it->second == comm) return true;
     Refusal refused;
     const bool ok = frame ? boost_tid(tid, -8, true, &refused) : deprioritize_tid(tid, &refused);
     if (ok) {
       boosted_[tid] = comm;
-    } else if (refused.refused) {
+      return true;
+    }
+    if (refused.refused) {
       int& seen = refused.affinity ? affinity_refusals_ : nice_refusals_;
       if (seen < 3) {
         ++seen;
@@ -328,6 +330,7 @@ class GpuPerf {
              comm.c_str(), refused.error, static_cast<int>(tid));
       }
     }
+    return false;
   }
 
   // The plan, once, and its lines of log: init and the first scan both come through here, so

@@ -2,6 +2,9 @@
 
 // Host test of the frame hint's timing, thread selection and fallback on service refusal.
 //   scripts/test-host.sh
+#include <pthread.h>
+#include <sys/syscall.h>
+
 #include <cstdarg>
 #include <cstdio>
 #include <string>
@@ -627,10 +630,61 @@ void test_async_scan() {
   }
 }
 
+void test_decoder_name() {
+  Fake fake;
+  g = &fake;
+  const auto decoder = static_cast<int32_t>(syscall(SYS_gettid));
+  fake.self = 10000001;
+  fake.threads = {fake.self, 10000002, decoder};
+  fake.refuse_above = 2;
+  auto seams = test_seams();
+  seams.thread_kind = nullptr;
+  FrameHint hint(seam_say, seams, &fake);
+  char saved[16] = {};
+  pthread_getname_np(pthread_self(), saved, sizeof saved);
+  pthread_setname_np(pthread_self(), "rvg-helper");
+  second(hint);
+  pthread_setname_np(pthread_self(), saved);
+  check(fake.made.size() == 2 && fake.made.back() == std::vector<int32_t>({fake.self, decoder}),
+        "a command buffer decoder helper precedes ordinary host threads");
+}
+
+void test_timeout_samples() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102};
+  fake.now = 5000000000;
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.report(5000000, 8000000);
+  fake.now += 50000000;
+  hint.report(50000000, 8000000, 0, false);
+  check(fake.reports == std::vector<int64_t>({5000000, 50000000}),
+        "a timed-out present still reports its elapsed time to the hint service");
+  fake.now += 950000000;
+  hint.report(6000000, 8000000);
+  check(logged("2 frames in") == 1 && logged("longest 6.0") == 1 && logged("longest 50.0") == 0,
+        "only confirmed draws enter swap-to-picture median and longest times");
+  check(logged("1 presents timed out") == 1,
+        "timed-out presents are counted separately");
+
+  Fake only_timeouts;
+  g = &only_timeouts;
+  only_timeouts.threads = {101};
+  only_timeouts.now = 1000000000;
+  FrameHint timeout_hint(seam_say, test_seams(), &only_timeouts);
+  timeout_hint.report(50000000, 8000000, 0, false);
+  only_timeouts.now += 1000000000;
+  timeout_hint.report(50000000, 8000000, 0, false);
+  check(only_timeouts.reports.size() == 2 && logged("0 frames drawn") == 1 &&
+            logged("2 presents timed out") == 1,
+        "a second of only timeouts logs them without a swap-to-picture sample");
+}
+
 }  // namespace
 
 int main() {
   test_frame_policy();
+  test_timeout_samples();
   test_thread_cap();
   test_cap_after_refusal();
   test_refused_then_smaller();
@@ -641,6 +695,7 @@ int main() {
   test_frame_threads_prioritized();
   test_workload_increase_on_idle_resume();
   test_vgpu_threads_above_host_and_workers();
+  test_decoder_name();
   test_classify_comm_and_compile_threads();
   test_graphics_pipeline_config_fallback();
   test_split_work_duration2();

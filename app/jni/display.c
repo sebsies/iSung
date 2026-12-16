@@ -26,6 +26,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -143,7 +144,14 @@ static void (*g_hint_cfg_set_surfaces)(ASessionCreationConfig*, ANativeWindow**,
 static int (*g_hint_create_using_cfg)(APerformanceHintManager*, ASessionCreationConfig*, APerformanceHintSession**);
 static int (*g_hint_set_surfaces)(APerformanceHintSession*, ANativeWindow**, size_t, ASurfaceControl**, size_t);
 static APerformanceHintSession* g_hint_session;
-static int64_t g_hint_target_ns = 8333333LL;  // 120 Hz default until iOS reports its rate (g_lock)
+static int64_t display_hint_target_ns(float hz) {
+  if (hz <= 10.0f) return 2000000LL;
+  int64_t target = (int64_t)(250000000.0 / hz);  // quarter-frame display-relay budget
+  if (target < 1000000LL) return 1000000LL;
+  if (target > 4000000LL) return 4000000LL;
+  return target;
+}
+static int64_t g_hint_target_ns = 2083333LL;  // 120 Hz quarter-frame default until iOS reports its rate (g_lock)
 static int g_hint_surface_dirty;              // guarded by g_lock
 static int64_t g_hint_applied_ns;             // the target the session was told (listener thread)
 static int64_t g_hint_last_report_ns = -1;    // last frame reported (listener thread)
@@ -196,7 +204,7 @@ static void hint_init_for_tid(int32_t tid) {  // g_lock held
   APerformanceHintManager* mgr = g_hint_mgr();
   if (!mgr) return;
   if (g_hint_preferred_rate && g_hint_preferred_rate(mgr) < 0) return;
-  int64_t target = g_rate > 10.0f ? (int64_t)(1000000000.0 / g_rate) : g_hint_target_ns;
+  int64_t target = g_rate > 10.0f ? display_hint_target_ns(g_rate) : g_hint_target_ns;
   g_hint_target_ns = target;
   int attached = 0;
   if (g_hint_create_using_cfg && g_hint_cfg_create && g_hint_cfg_release && g_hint_cfg_set_tids &&
@@ -375,36 +383,139 @@ static struct FrameRelease* alloc_release(void) {
   return frame;
 }
 
-static void* release_after_fence(void* context) {
-  struct FrameRelease* frame = context;
-  int fd = -1;
-  pthread_mutex_lock(&g_client_lock);
-  if (frame->generation == g_generation && g_client >= 0) {
-    fd = fcntl(g_client, F_DUPFD_CLOEXEC, 0);
-    if (fd < 0) shutdown(g_client, SHUT_RDWR);
-  }
-  pthread_mutex_unlock(&g_client_lock);
-  if (fd >= 0) {
-    const short closed = POLLRDHUP | POLLHUP | POLLERR | POLLNVAL;
-    struct pollfd p[] = {{fd, POLLRDHUP, 0}, {frame->fence, POLLIN, 0}};
-    if (frame->fence < 0) p[0].events |= POLLOUT;
-    for (;;) {
-      int ready;
-      do ready = poll(p, 2, -1);
-      while (ready < 0 && errno == EINTR);
-      if (p[0].revents & closed) break;
-      if (ready < 0 || (p[1].revents & (POLLERR | POLLHUP | POLLNVAL))) {
-        abort_release(frame);
-        break;
-      }
-      if (!(p[1].revents & POLLIN) && !(p[0].revents & POLLOUT)) continue;
-      if (acknowledge(frame, -1) != EAGAIN) break;
-      p[1].fd = -1;
-      p[0].events |= POLLOUT;
+enum { kReleaseQueue = 64, kReleaseActive = 64 };
+static pthread_mutex_t g_release_worker_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_release_efd = -1;
+static int g_release_started = 0;  // 0 = unstarted, 1 = running, -1 = failed
+static struct FrameRelease* g_release_queue[kReleaseQueue];
+static size_t g_release_qhead = 0, g_release_qcount = 0;
+
+static void* release_worker_main(void* arg) {
+  (void)arg;
+  pthread_setname_np(pthread_self(), "display-release");
+  struct ActiveRelease {
+    struct FrameRelease* frame;
+    int want_out;
+  } active[kReleaseActive];
+  size_t nactive = 0;
+  int cur_sock = -1;
+  uint32_t cur_gen = 0;
+  struct pollfd pfds[2 + kReleaseActive];
+
+  for (;;) {
+    struct FrameRelease* batch[kReleaseActive];
+    size_t batch_len = 0;
+    pthread_mutex_lock(&g_release_worker_lock);
+    while (g_release_qcount > 0 && nactive + batch_len < kReleaseActive) {
+      batch[batch_len++] = g_release_queue[g_release_qhead];
+      g_release_qhead = (g_release_qhead + 1) % kReleaseQueue;
+      --g_release_qcount;
     }
-    close(fd);
+    pthread_mutex_unlock(&g_release_worker_lock);
+
+    for (size_t i = 0; i < batch_len; ++i) {
+      struct FrameRelease* frame = batch[i];
+      if (cur_sock < 0 || frame->generation != cur_gen) {
+        int dup_fd = -1;
+        pthread_mutex_lock(&g_client_lock);
+        if (frame->generation == g_generation && g_client >= 0) {
+          dup_fd = fcntl(g_client, F_DUPFD_CLOEXEC, 0);
+          if (dup_fd < 0) shutdown(g_client, SHUT_RDWR);
+        }
+        pthread_mutex_unlock(&g_client_lock);
+        if (dup_fd < 0) {
+          free_release(frame);
+          continue;
+        }
+        for (size_t k = 0; k < nactive; ++k) free_release(active[k].frame);
+        nactive = 0;
+        if (cur_sock >= 0) close(cur_sock);
+        cur_sock = dup_fd;
+        cur_gen = frame->generation;
+      }
+      active[nactive].frame = frame;
+      active[nactive].want_out = frame->fence < 0 ? 1 : 0;
+      ++nactive;
+    }
+
+    if (nactive == 0 && cur_sock >= 0) {
+      close(cur_sock);
+      cur_sock = -1;
+    }
+
+    pfds[0] = (struct pollfd){.fd = g_release_efd, .events = POLLIN, .revents = 0};
+    nfds_t nfds = 1;
+    if (nactive > 0) {
+      short sock_events = POLLRDHUP;
+      for (size_t i = 0; i < nactive; ++i) {
+        if (active[i].want_out) {
+          sock_events |= POLLOUT;
+          break;
+        }
+      }
+      pfds[1] = (struct pollfd){.fd = cur_sock, .events = sock_events, .revents = 0};
+      for (size_t i = 0; i < nactive; ++i) {
+        int fence = active[i].frame->fence;
+        pfds[2 + i] = (struct pollfd){.fd = fence, .events = fence >= 0 ? POLLIN : 0, .revents = 0};
+      }
+      nfds = (nfds_t)(2 + nactive);
+    }
+
+    int ready;
+    do ready = poll(pfds, nfds, -1);
+    while (ready < 0 && errno == EINTR);
+
+    if (ready >= 0 && (pfds[0].revents & POLLIN)) {
+      uint64_t val = 0;
+      ssize_t rd;
+      do rd = read(g_release_efd, &val, sizeof val);
+      while (rd < 0 && errno == EINTR);
+      (void)rd;
+    }
+
+    if (nfds > 1) {
+      const short closed = POLLRDHUP | POLLHUP | POLLERR | POLLNVAL;
+      if (ready < 0) {
+        for (size_t i = 0; i < nactive; ++i) {
+          abort_release(active[i].frame);
+          free_release(active[i].frame);
+        }
+        nactive = 0;
+        close(cur_sock);
+        cur_sock = -1;
+      } else if (pfds[1].revents & closed) {
+        for (size_t i = 0; i < nactive; ++i) free_release(active[i].frame);
+        nactive = 0;
+        close(cur_sock);
+        cur_sock = -1;
+      } else {
+        size_t keep = 0;
+        for (size_t i = 0; i < nactive; ++i) {
+          struct FrameRelease* f = active[i].frame;
+          const short fev = pfds[2 + i].revents;
+          if (f->fence >= 0 && (fev & (POLLERR | POLLHUP | POLLNVAL))) {
+            abort_release(f);
+            free_release(f);
+          } else if ((f->fence >= 0 && (fev & POLLIN)) ||
+                     (active[i].want_out && (pfds[1].revents & POLLOUT))) {
+            if (acknowledge(f, -1) != EAGAIN) {
+              free_release(f);
+            } else {
+              if (f->fence >= 0) {
+                close(f->fence);
+                f->fence = -1;
+              }
+              active[i].want_out = 1;
+              active[keep++] = active[i];
+            }
+          } else {
+            active[keep++] = active[i];
+          }
+        }
+        nactive = keep;
+      }
+    }
   }
-  free_release(frame);
   return NULL;
 }
 
@@ -416,14 +527,37 @@ static int release_now(const struct FrameRelease* frame) {
   return error != EAGAIN && !(fence >= 0 && error == ETOOMANYREFS);
 }
 
-// Takes ownership of both the heap context and the frame's release fence.
+// Takes ownership of both the context slot and the frame's release fence.
 static void defer_release(struct FrameRelease* frame) {
-  // At most the image reader's in-flight frames can be waiting on this path.
-  pthread_t worker;
-  if (pthread_create(&worker, NULL, release_after_fence, frame) == 0) {
-    pthread_detach(worker);
+  pthread_mutex_lock(&g_release_worker_lock);
+  if (g_release_started == 0) {
+    g_release_efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (g_release_efd >= 0) {
+      pthread_t worker;
+      if (pthread_create(&worker, NULL, release_worker_main, NULL) == 0) {
+        pthread_detach(worker);
+        g_release_started = 1;
+      } else {
+        close(g_release_efd);
+        g_release_efd = -1;
+        g_release_started = -1;
+      }
+    } else {
+      g_release_started = -1;
+    }
+  }
+  if (g_release_started == 1 && g_release_qcount < kReleaseQueue) {
+    g_release_queue[(g_release_qhead + g_release_qcount) % kReleaseQueue] = frame;
+    ++g_release_qcount;
+    uint64_t one = 1;
+    ssize_t wr;
+    do wr = write(g_release_efd, &one, sizeof one);
+    while (wr < 0 && errno == EINTR);
+    (void)wr;
+    pthread_mutex_unlock(&g_release_worker_lock);
     return;
   }
+  pthread_mutex_unlock(&g_release_worker_lock);
   abort_release(frame);
   free_release(frame);
 }
@@ -820,31 +954,26 @@ static void serve(int fd) {
       }
       int skip = superseded(fd);
       int64_t t0 = mono_ns();
+      int resized = 0;
+      int rel = 0;
+      uint32_t rel_gen = 0;
+      int64_t want;
+      int bind_surface = 0;
+      struct Layer* bind_layer = NULL;
       pthread_mutex_lock(&g_lock);
       struct Buffer* b = NULL;
       for (int i = 0; i < kBuffers; ++i)
         if (g_buffers[i].buffer && g_buffers[i].id == id) b = &g_buffers[i];
-      int resized = 0;
       if (b && g_layer) ++g_frames;
       if (b && g_layer && !skip) {
         apply(b->buffer, b->width, b->height, fence, p.c, p.d);
         resized = g_size_changed;
         g_size_changed = 0;
-        pthread_mutex_unlock(&g_lock);
       } else {
-        uint32_t generation = g_generation;
-        pthread_mutex_unlock(&g_lock);
-        release_frame(generation, p.c, fence, (p.d & kDisplayReleaseFences) != 0);
+        rel = 1;
+        rel_gen = g_generation;
       }
-      // ADPF, every call of it made here on the listener: it created the session, it retargets
-      // the panel's rate, and it reports the work this frame took (the copy's apply, or the
-      // release handed off). Android 13's updateTargetWorkDuration clears the same sample
-      // vectors that reportActualWorkDuration appends to (native/android/performance_hint.cpp),
-      // so a setter calling in from the panel's thread would race this one.
-      int64_t want;
-      int bind_surface = 0;
-      struct Layer* bind_layer = NULL;
-      pthread_mutex_lock(&g_lock);
+      // Snapshot ADPF state before dropping g_lock so the frame path only acquires it once.
       want = g_hint_target_ns;
       if (g_hint_session && g_hint_set_surfaces && g_hint_surface_dirty &&
           (!g_hint_feature_supported || g_hint_feature_supported(kPerfHintSurfaceBinding))) {
@@ -854,6 +983,12 @@ static void serve(int fd) {
         if (bind_layer) ++bind_layer->holds;
       }
       pthread_mutex_unlock(&g_lock);
+      if (rel) release_frame(rel_gen, p.c, fence, (p.d & kDisplayReleaseFences) != 0);
+      // ADPF, every call of it made here on the listener: it created the session, it retargets
+      // the panel's rate, and it reports the work this frame took (the copy's apply, or the
+      // release handed off). Android 13's updateTargetWorkDuration clears the same sample
+      // vectors that reportActualWorkDuration appends to (native/android/performance_hint.cpp),
+      // so a setter calling in from the panel's thread would race this one.
       if (bind_surface) {
         ASurfaceControl* ctrl = bind_layer ? bind_layer->control : NULL;
         g_hint_set_surfaces(g_hint_session, NULL, 0, ctrl ? &ctrl : NULL, ctrl ? 1 : 0);
@@ -1179,7 +1314,7 @@ JNIEXPORT void JNICALL Java_ios_isung_sebs_DisplayLink_setFrameRate(JNIEnv* env,
   g_rate = hz;
   // Only recorded here: the listener applies a changed target before the next frame it
   // reports (g_hint_applied_ns), so the session's calls stay on that one thread.
-  if (hz > 10.0f) g_hint_target_ns = (int64_t)(1000000000.0 / hz);
+  if (hz > 10.0f) g_hint_target_ns = display_hint_target_ns(hz);
   if (g_layer && g_rate != g_rate_set) {
     ASurfaceTransaction* t = ASurfaceTransaction_create();
     set_rate(t);

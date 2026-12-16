@@ -201,10 +201,12 @@ class FrameHint {
     }
   }
 
-  // A frame the window drew, `actual_ns` after the compositor's swap, against a refresh of
-  // `period_ns` (and optional `gpu_ns` for split CPU/GPU ADPF reporting). Nothing for a time
-  // of none, or a frame that took a second or more (a guest that stood still, not a frame).
-  void report(int64_t actual_ns, int64_t period_ns, int64_t gpu_ns = 0) {
+  // A frame the window drew (or timed out waiting for), `actual_ns` after the compositor's swap,
+  // against a refresh of `period_ns` (and optional `gpu_ns` for split CPU/GPU ADPF reporting).
+  // Nothing for a time of none, or a frame that took a second or more (a guest that stood still,
+  // not a frame). Timed-out presents still reach ADPF; only confirmed draws enter the swap-to-picture
+  // summary.
+  void report(int64_t actual_ns, int64_t period_ns, int64_t gpu_ns = 0, bool drawn = true) {
     if (actual_ns <= 0 || period_ns <= 0 || actual_ns >= kSecondNs) return;
     gpu_ns = (gpu_ns > 0 && gpu_ns < kSecondNs) ? gpu_ns : 0;
     std::vector<std::string> logs;
@@ -252,7 +254,7 @@ class FrameHint {
           last_report_at_ = now;
           last_actual_ns_ = actual_ns;
           report_work_locked(now, reported_ns, gpu_ns);
-          note(now, actual_ns, &logs);
+          note(now, actual_ns, drawn, &logs);
         }
       }
     }
@@ -635,21 +637,40 @@ class FrameHint {
     logs->emplace_back(msg);
   }
 
-  // Once a second while frames are reported: how many, their median and longest time, and
-  // the target (lock_ held; formatted string emitted after lock_ is released).
-  void note(int64_t now, int64_t actual_ns, std::vector<std::string>* logs) {
-    if (times_.size() < kTimes) times_.push_back(actual_ns);
+  // Once a second while presents are reported: the confirmed draws' median and longest time from
+  // swap to picture, the target, and how many presents timed out without a draw (lock_ held;
+  // formatted strings emitted after lock_ is released).
+  void note(int64_t now, int64_t actual_ns, bool drawn, std::vector<std::string>* logs) {
+    if (drawn) {
+      if (times_.size() < kTimes) times_.push_back(actual_ns);
+    } else {
+      ++timed_out_;
+    }
     if (!since_) since_ = now;
     if (now - since_ < kSecondNs) return;
-    std::sort(times_.begin(), times_.end());
+    const double seconds = (now - since_) / 1e9;
     char msg[256];
-    snprintf(msg, sizeof msg,
-             "the frame hint: %zu frames in %.2f s took %.1f ms from swap to picture at the median "
-             "(longest %.1f) against %.2f ms; %zu threads",
-             times_.size(), (now - since_) / 1e9, times_[times_.size() / 2] / 1e6,
-             times_.back() / 1e6, target_ns_ / 1e6, tids_.size());
+    if (!times_.empty()) {
+      std::sort(times_.begin(), times_.end());
+      snprintf(msg, sizeof msg,
+               "the frame hint: %zu frames in %.2f s took %.1f ms from swap to picture at the median "
+               "(longest %.1f) against %.2f ms; %zu threads",
+               times_.size(), seconds, times_[times_.size() / 2] / 1e6,
+               times_.back() / 1e6, target_ns_ / 1e6, tids_.size());
+    } else {
+      snprintf(msg, sizeof msg,
+               "the frame hint: 0 frames drawn in %.2f s against %.2f ms; %zu threads",
+               seconds, target_ns_ / 1e6, tids_.size());
+    }
     logs->emplace_back(msg);
+    if (timed_out_) {
+      snprintf(msg, sizeof msg,
+               "the frame hint: %zu presents timed out waiting for the window's draw in %.2f s",
+               timed_out_, seconds);
+      logs->emplace_back(msg);
+    }
     times_.clear();
+    timed_out_ = 0;
     since_ = now;
   }
 
@@ -672,6 +693,7 @@ class FrameHint {
   int64_t target_ns_ = 0;
   int64_t since_ = 0;
   std::vector<int64_t> times_;
+  size_t timed_out_ = 0;
 
   // Async background /proc scanner (joined in ~FrameHint before member destruction).
   std::mutex scan_lock_;

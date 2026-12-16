@@ -41,9 +41,10 @@ namespace idroid {
 char g_exe_path[1024] = {};
 
 static int g_thread_spawns = 0;
-int create_host_thread(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*) {
+int create_host_thread(pthread_t* thread, const pthread_attr_t* attr, void* (*)(void*), void*) {
   ++g_thread_spawns;
-  return 0;
+  // Give the caller a thread it can detach, but leave swaps queued for inspection.
+  return pthread_create(thread, attr, [](void*) -> void* { return nullptr; }, nullptr);
 }
 
 namespace vm {
@@ -93,6 +94,9 @@ uint64_t event_port_open() { return 0; }
 int32_t event_method(uint64_t, uint32_t, const std::vector<uint64_t>&, std::vector<uint64_t>&) { return 0; }
 bool event_wait(uint64_t, uint64_t, uint32_t) { return true; }
 void event_signal(uint64_t, uint64_t) {}
+gpulink::SwapResult swap_surface(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint32_t, uint64_t, uint64_t) {
+  return gpulink::SwapResult::Separate;
+}
 bool present_surface(uint32_t, bool*, uint64_t, uint64_t) { return false; }
 }  // namespace gpu
 
@@ -154,6 +158,8 @@ static uint8_t g_fake_cursor_bgra[128 * 128 * 4];
 static uint8_t g_fake_desktop_bgra[64 * 64 * 4];
 
 namespace iosurface {
+static int desktop_refs = 0;
+static bool fail_next_desktop_hold = false;
 bool hold(uint32_t id, Props* out, void** base) {
   if (!out || !base) return false;
   if (id == 9) {
@@ -170,6 +176,8 @@ bool hold(uint32_t id, Props* out, void** base) {
     return true;
   }
   if (id == 7) {
+    if (std::exchange(fail_next_desktop_hold, false)) return false;
+    ++desktop_refs;
     *out = Props{};
     out->width = 64;
     out->height = 64;
@@ -184,7 +192,7 @@ bool hold(uint32_t id, Props* out, void** base) {
   }
   return false;
 }
-void unhold(uint32_t) {}
+void unhold(uint32_t id) { if (id == 7) --desktop_refs; }
 void cpu_reads(uint32_t) {}
 void cpu_writes(uint32_t) {}
 int32_t method(uint32_t, const std::vector<uint64_t>&, const std::string&, const Props*,
@@ -488,7 +496,30 @@ static void* use_services(void* arg) {
   return nullptr;
 }
 
+static void test_swap() {
+  using Result = gpulink::SwapResult;
+  auto check = [](bool ready, bool shown, bool copy, bool signaled, Result want, int calls) {
+    int order = 0;
+    auto got = gpulink::run_swap(
+        [&] { order = order * 10 + 1; return ready; },
+        [&](uint64_t* copied) {
+          order = order * 10 + 2;
+          *copied = copy;
+          return shown;
+        },
+        [&] { order = order * 10 + 3; return signaled; });
+    expect("swap result", static_cast<int32_t>(got), static_cast<int32_t>(want));
+    expect("swap call order", order, calls);
+  };
+  check(false, true, true, true, Result::WaitFailed, 1);
+  check(true, false, true, true, Result::Panel, 12);
+  check(true, true, false, true, Result::Held, 12);
+  check(true, true, true, false, Result::Copied, 123);
+  check(true, true, true, true, Result::Released, 123);
+}
+
 int main() {
+  test_swap();
   const char* tmp = getenv("TMPDIR");
   if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
   char root[path::kMax];
@@ -711,11 +742,34 @@ int main() {
           ipc::kobject_of(fb_opened.ports[0], &fb_conn) != mig::Kobj::kNone) ? 0 : 1,
          0);
 
+  // An unaligned in-band result puts padding before the scalar count, not after it.
+  {
+    std::string req, want;
+    put32(req, 8);  // GetDisplaySize
+    put32(req, 0);  // input scalars
+    put32(req, 0);  // in-band input
+    put64(req, 0); put64(req, 0);  // OOL input
+    put32(req, 3); put32(req, 2);  // in-band and scalar output counts
+    put64(req, 0); put64(req, 0);  // OOL output
+    put32(want, 3);
+    put32(want, 0);  // three zero bytes and one byte of padding
+    put32(want, 2);
+    put64(want, identity::get().panel_width);
+    put64(want, identity::get().panel_height);
+    put64(want, 0);  // OOL output size
+    expect("GetDisplaySize", ask(2865, static_cast<uint32_t>(fb_conn), req, &payload, mig::Kobj::kIoConnect), 0);
+    expect("padded method reply with scalars", payload == want, 1);
+  }
+
   auto sendSwap = [&](const uint32_t ids[5], const int32_t dst[4], uint32_t mask) {
     std::string inband(0x2d0, '\0');
     memcpy(&inband[0x98], ids, 20);
-    memcpy(&inband[0x11c], dst, 16);
-    memcpy(&inband[0x14c], &mask, 4);
+    if (dst) {
+      memcpy(&inband[0x11c], dst, 16);
+      memcpy(&inband[0x14c], &mask, 4);
+    } else {
+      inband.resize(0xac);  // short state: surface IDs only, no rectangles or mask
+    }
     std::string req;
     put32(req, 5);  // SwapEnd
     put32(req, 0);  // 0 input scalars
@@ -768,6 +822,22 @@ int main() {
   expect("SwapEnd cursor hide", sendSwap(h_ids, zero_dst, 2), 0);
   expect("cursor hide did not re-present desktop", g_changed_calls, 2);
   expect("cursor hidden", g_cursor_rec.visible ? 1 : 0, 0);
+  // Isolate the undrained queue. Each eventless desktop swap needs one reference
+  // while it waits, even if its state is short or only another layer was pinned.
+  pid_t child = fork();
+  if (child == 0) {
+    gpu::available = true;
+    const int start = iosurface::desktop_refs;
+    if (sendSwap(d_ids, zero_dst, 1) || iosurface::desktop_refs != start + 1) _exit(1);
+    if (sendSwap(d_ids, nullptr, 0) || iosurface::desktop_refs != start + 2) _exit(2);
+    const uint32_t other_layer[5] = {6, 7, 0, 9, 0};
+    iosurface::fail_next_desktop_hold = true;
+    if (sendSwap(other_layer, zero_dst, 1) || iosurface::desktop_refs != start + 3) _exit(3);
+    _exit(0);
+  }
+  int status = 0;
+  expect("eventless SwapEnd pins the queued surface once",
+         child > 0 && waitpid(child, &status, 0) == child && status == 0, 1);
   g_test_mac = false;
 
   // IOPlatformExpertDevice matching & serial number exposure (libMobileGestalt / AboutSettings).

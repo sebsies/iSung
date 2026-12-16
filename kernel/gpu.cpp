@@ -210,6 +210,12 @@ uint64_t g_ram_size = 0;
 uint64_t g_client = 0, g_key = 0;
 int g_region_fd = -1;
 std::vector<int> g_idle, g_busy;  // its connections
+// Connections whose handshake is in flight: not g_busy yet, but the client's close shuts
+// them down too (the handshake holds no lock that close needs).
+std::vector<int> g_connecting;
+// One connection made at a time (the client's first open must not race another's), but
+// never held across the client's close, which takes g_lock alone.
+std::mutex g_connect_lock;
 uint32_t g_generation = 0;        // bumped at the client's end: a connection of before is stale
 std::map<uint64_t, uint64_t> g_blocks;  // region offset -> bytes, mapped in the window
 int g_opens = 0;  // the 'RGFX' connections this process holds
@@ -324,23 +330,46 @@ bool exchange(int fd, const gpulink::Request& rq, const void* struct_in, gpulink
 // A connection of this process's client for one call, the client opened at the first.
 // When require_open is true, returns -2 if the shared client has no open contexts (g_opens == 0).
 int take_connection(uint32_t* generation, bool require_open = false) {
-  std::unique_lock<std::mutex> hold(g_lock);
-  if (require_open && g_opens == 0) return -2;
-  *generation = g_generation;
-  if (!g_idle.empty()) {
-    int fd = g_idle.back();
-    g_idle.pop_back();
-    g_busy.push_back(fd);
-    return fd;
+  {
+    std::lock_guard<std::mutex> hold(g_lock);
+    if (require_open && g_opens == 0) return -2;
+    *generation = g_generation;
+    if (!g_idle.empty()) {
+      int fd = g_idle.back();
+      g_idle.pop_back();
+      g_busy.push_back(fd);
+      return fd;
+    }
   }
-  uint32_t gen = g_generation;
-  uint32_t client = g_client;
-  uint64_t key = g_key;
-  if (client != 0) hold.unlock();
-  int fd = dial();
+  // The handshake below waits for the host's reply, so it holds no lock that the
+  // client's close needs: that close is what shuts it down (g_connecting).
+  std::lock_guard<std::mutex> making(g_connect_lock);
+  uint64_t client = 0, key = 0;
+  {
+    std::lock_guard<std::mutex> hold(g_lock);
+    if (require_open && g_opens == 0) return -2;
+    if (*generation != g_generation) return -2;
+    if (!g_idle.empty()) {
+      int fd = g_idle.back();
+      g_idle.pop_back();
+      g_busy.push_back(fd);
+      return fd;
+    }
+    client = g_client;
+    key = g_key;
+  }
+  const int fd = dial();
   if (fd < 0) {
     logf("ikernel: the GPU's host at %s is gone (errno %d)", g_host.c_str(), errno);
     return -1;
+  }
+  {
+    std::lock_guard<std::mutex> hold(g_lock);
+    if (*generation != g_generation) {
+      ::close(fd);
+      return -2;
+    }
+    g_connecting.push_back(fd);
   }
   gpulink::Request rq{};
   rq.magic = gpulink::kMagic;
@@ -350,23 +379,32 @@ int take_connection(uint32_t* generation, bool require_open = false) {
   gpulink::Reply rp{};
   std::vector<uint8_t> bytes;
   int region = -1;
-  if (!exchange(fd, rq, nullptr, rp, bytes, &region) || rp.result != 0 || (!client && region < 0)) {
+  const bool answered = exchange(fd, rq, nullptr, rp, bytes, &region);
+  std::lock_guard<std::mutex> hold(g_lock);
+  auto it = std::find(g_connecting.begin(), g_connecting.end(), fd);
+  if (it != g_connecting.end()) g_connecting.erase(it);
+  if (!answered || rp.result != 0 || (!client && region < 0)) {
     if (region >= 0) ::close(region);
     ::close(fd);
     return -1;
   }
-  if (client != 0) {
-    hold.lock();
-    if (gen != g_generation || g_client != client || (require_open && g_opens == 0)) {
-      if (region >= 0) ::close(region);
-      ::close(fd);
-      return (require_open && g_opens == 0) ? -2 : -1;
-    }
+  if (*generation != g_generation) {
+    // The client ended under the handshake: this connection is of no one's.
     if (region >= 0) ::close(region);
-  } else {
+    ::close(fd);
+    return -2;
+  }
+  if (require_open && g_opens == 0) {
+    if (region >= 0) ::close(region);
+    ::close(fd);
+    return -2;
+  }
+  if (!g_client) {
     g_client = rp.client;
     g_key = rp.key;
     g_region_fd = region;
+  } else if (region >= 0) {
+    ::close(region);
   }
   *generation = g_generation;
   g_busy.push_back(fd);
@@ -391,8 +429,11 @@ void give_connection(int fd, uint32_t generation, bool good) {
 void end_client() {
   for (int fd : g_idle) ::close(fd);
   g_idle.clear();
-  // A call in flight holds its connection, and closes it as it returns.
+  // A call in flight holds its connection, and closes it as it returns. A handshake in
+  // flight is shut down the same way: its owner sees the end and gives the connection up.
   for (int fd : g_busy) shutdown(fd, SHUT_RDWR);
+  for (int fd : g_connecting) shutdown(fd, SHUT_RDWR);
+  g_connecting.clear();
   if (g_region_fd >= 0) ::close(g_region_fd);
   g_region_fd = -1;
   g_client = g_key = 0;
@@ -754,6 +795,7 @@ void reset_after_fork() {
   // The parent's client is the parent's: its connections are only closed here, which ends
   // nothing while the parent holds them, and its window's range is free again.
   new (&g_lock) std::mutex();
+  new (&g_connect_lock) std::mutex();
   new (&g_plain_lock) std::mutex();
   close_plain();  // also called on execve without a fork
   new (&g_ram_lock) std::mutex();
@@ -764,8 +806,10 @@ void reset_after_fork() {
   } else {
     for (int fd : g_idle) ::close(fd);
     for (int fd : g_busy) ::close(fd);
+    for (int fd : g_connecting) ::close(fd);
     g_idle.clear();
     g_busy.clear();
+    g_connecting.clear();
     if (g_region_fd >= 0) ::close(g_region_fd);
     g_region_fd = -1;
     g_client = g_key = 0;
@@ -945,6 +989,22 @@ bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms) {
 }
 
 void event_signal(uint64_t name, uint64_t value) { display_call(gpulink::kEventSignal, {name, value}); }
+
+gpulink::SwapResult swap_surface(uint32_t surface, uint64_t since_ns, uint64_t period_ns,
+                                 uint64_t wait_name, uint64_t wait_value, uint32_t timeout_ms,
+                                 uint64_t signal_name, uint64_t signal_value) {
+  uint64_t out = 0;
+  const int32_t result = display_call(gpulink::kSwap, {surface, since_ns, period_ns, wait_name,
+                                                       wait_value, timeout_ms, signal_name, signal_value}, &out);
+  if (result == kIOReturnUnsupported) return gpulink::SwapResult::Separate;
+  // A lost reply may follow a completed present. Do not replay it.
+  if (result != 0 || !out) {
+    // Recheck the producer before the panel reads the surface.
+    event_wait(wait_name, wait_value, timeout_ms);
+    return gpulink::SwapResult::Panel;
+  }
+  return static_cast<gpulink::SwapResult>(out);
+}
 
 bool present_surface(uint32_t surface, bool* copied, uint64_t since_ns, uint64_t period_ns) {
   uint64_t out = 0;
