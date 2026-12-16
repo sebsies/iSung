@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sebs_ <171742716+sebsies@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 21:52:19 +0000
+Subject: [PATCH] Android: keep idle GPU memory allocations warm longer to
+ avoid vkAllocateMemory stalls
+
+Signed-off-by: sebs_ <171742716+sebsies@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/memory.rs | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
+index 0dcc0763f0b5f5883a7fb4fb913bb34a9571fcbb..05d4955ba93d5e910b4dfa7eb1d40febf242fc55 100644
+--- a/crates/metal2vulkan-runtime/src/memory.rs
++++ b/crates/metal2vulkan-runtime/src/memory.rs
+@@ -66,6 +66,9 @@ const BASE_ALIGN: u64 = 2 << 20;
+ /// reserve ([`State::whole`]) is not freed while the device is in use. A driver may hold a
+ /// submission made during a free for the rest of it:
+ /// [`Metrics::submissions_during_frees`](crate::Metrics::submissions_during_frees) counts them.
++#[cfg(target_os = "android")]
++pub(crate) const IDLE_AGE_NANOS: u64 = 2_000_000_000;
++#[cfg(not(target_os = "android"))]
+ pub(crate) const IDLE_AGE_NANOS: u64 = 250_000_000;
+ 
+ /// The idle events: what the device keeps idle is passed over, and due, once this many of the
+@@ -82,6 +85,9 @@ pub(crate) const IDLE_AGE_NANOS: u64 = 250_000_000;
+ /// length about two frames after it gave the length back. Both bounds must pass, so every free of
+ /// this rule is one that the idle age alone also makes: a device fast enough to run more than
+ /// these events within the idle age frees nothing sooner than the idle age frees it.
++#[cfg(target_os = "android")]
++pub(crate) const IDLE_EVENTS: u64 = 4096;
++#[cfg(not(target_os = "android"))]
+ pub(crate) const IDLE_EVENTS: u64 = 1024;
+ 
+ /// The quiet time, in nanoseconds of [`host_time`](crate::host_time): a second. Once the device
+@@ -99,6 +105,9 @@ pub(crate) const IDLE_EVENTS: u64 = 1024;
+ /// one with no block held, make their memory on their own thread. A further staging region goes
+ /// once no span of it has been live for this long, whether or not the device is in use
+ /// ([`crate::submit::Work::idle_region`]).
++#[cfg(target_os = "android")]
++pub(crate) const QUIET_NANOS: u64 = 5_000_000_000;
++#[cfg(not(target_os = "android"))]
+ pub(crate) const QUIET_NANOS: u64 = 1_000_000_000;
+ 
+ /// The long bound: the bytes a class's idle long allocations, each made for a take longer than
+@@ -107,6 +116,9 @@ pub(crate) const QUIET_NANOS: u64 = 1_000_000_000;
+ /// retired ([`Cause::OverBound`]), one a pass; the newest goes only as the rule frees any, so a
+ /// program that takes one long length again each frame keeps it whatever its length. 256 MiB,
+ /// sixteen units.
++#[cfg(target_os = "android")]
++pub(crate) const IDLE_LONG_BYTES: u64 = 384 << 20;
++#[cfg(not(target_os = "android"))]
+ pub(crate) const IDLE_LONG_BYTES: u64 = 256 << 20;
+ 
+ /// How soon the block-maker thread reads again a sparse bind that an imported block given back

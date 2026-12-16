@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/sysinfo.h>
 #include <sys/wait.h>
@@ -421,8 +422,12 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   {
     // The host thread name shows the guest program in ps/top (15 characters).
     const char* base = strrchr(resolved, '/');
-    prctl(PR_SET_NAME, base ? base + 1 : resolved, 0, 0, 0);
-    log_program(base ? base + 1 : resolved);
+    const char* prog = base ? base + 1 : resolved;
+    prctl(PR_SET_NAME, prog, 0, 0, 0);
+    log_program(prog);
+    // Keep iOS's compositor and UI shell responsive ahead of background extensions.
+    if (!strcmp(prog, "backboardd") || !strcmp(prog, "SpringBoard"))
+      setpriority(PRIO_PROCESS, 0, -4);
   }
 
   ILOG(kLoad, "exec %s: fd0 %s", resolved, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");

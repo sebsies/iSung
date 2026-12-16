@@ -118,7 +118,8 @@ class FrameHint {
         strncmp(comm, "rvg-surfaces-", 13) == 0)
       return ThreadKind::kVgpu;
     if (strncmp(comm, "reims-vgpu", 10) == 0 || strncmp(comm, "rvg-", 4) == 0 ||
-        strncmp(comm, "frame-hint-scan", 15) == 0)
+        strncmp(comm, "frame-hint-scan", 15) == 0 || strncmp(comm, "gpu-reclaim", 11) == 0 ||
+        strncmp(comm, "gpu-perf-scan", 13) == 0)
       return ThreadKind::kLibrary;
     return ThreadKind::kHost;
   }

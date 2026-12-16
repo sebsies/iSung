@@ -483,6 +483,8 @@ class Host {
     perf_.init();
     peers_.start([this](uint64_t watch_id) { on_peer_gone(watch_id); });
     service_ = std::thread([this] { service_loop(); });
+    std::thread([this] { reclaim_loop(); }).detach();
+    std::thread([this] { placement_loop(); }).detach();
     if (shared_pipelines_ && (taken_ & RGFX_FEATURE_PIPELINE_ANSWERS))
       seed_shared_pipelines();
     RgfxDeviceInfo info;
@@ -1476,16 +1478,10 @@ class Host {
       {
         std::lock_guard<std::mutex> reclaim(blocks_lock_);
         reclaiming_ += static_cast<uint32_t>(blocks.size());
+        reclaim_queue_.reserve(reclaim_queue_.size() + blocks.size());
+        for (const auto& [offset, bytes] : blocks) reclaim_queue_.emplace_back(offset, bytes);
       }
-      for (const auto& [offset, bytes] : blocks) {
-        zero_block(offset, bytes);
-        {
-          std::lock_guard<std::mutex> reclaim(blocks_lock_);
-          give_block(offset, bytes);
-          --reclaiming_;
-        }
-        blocks_changed_.notify_all();
-      }
+      reclaim_cv_.notify_one();
     }
     VERBOSE("context %u closed (%zu queues, %zu blocks)", c.context, queues.size(), blocks.size());
   }
@@ -1499,19 +1495,49 @@ class Host {
     if (madvise(at, bytes, MADV_REMOVE) != 0) memset(at, 0, bytes);
   }
 
-  // Zeroes detached pages off blocks_lock_, then returns the range to free_ and wakes waiters.
+  // Enqueues detached pages for background zeroing so BlockFree and surface_release never
+  // stall client RPC threads on madvise(MADV_REMOVE).
   void reclaim_block(uint64_t offset, uint64_t bytes) {
     {
       std::lock_guard<std::mutex> hold(blocks_lock_);
       ++reclaiming_;
+      reclaim_queue_.emplace_back(offset, bytes);
     }
-    zero_block(offset, bytes);
-    {
-      std::lock_guard<std::mutex> hold(blocks_lock_);
-      give_block(offset, bytes);
-      --reclaiming_;
+    reclaim_cv_.notify_one();
+  }
+
+  void reclaim_loop() {
+    pthread_setname_np(pthread_self(), "gpu-reclaim");
+    setpriority(PRIO_PROCESS, 0, 5);
+    for (;;) {
+      std::pair<uint64_t, uint64_t> job;
+      {
+        std::unique_lock<std::mutex> hold(blocks_lock_);
+        reclaim_cv_.wait(hold, [&] { return !reclaim_queue_.empty(); });
+        job = reclaim_queue_.back();
+        reclaim_queue_.pop_back();
+      }
+      zero_block(job.first, job.second);
+      {
+        std::lock_guard<std::mutex> hold(blocks_lock_);
+        give_block(job.first, job.second);
+        --reclaiming_;
+      }
+      blocks_changed_.notify_all();
     }
-    blocks_changed_.notify_all();
+  }
+
+  void placement_loop() {
+    pthread_setname_np(pthread_self(), "gpu-perf-scan");
+    setpriority(PRIO_PROCESS, 0, 5);
+    for (;;) {
+      {
+        std::unique_lock<std::mutex> hold(placement_lock_);
+        placement_cv_.wait(hold, [&] { return placement_requested_; });
+        placement_requested_ = false;
+      }
+      perf_.apply_placement();
+    }
   }
 
   bool take_block(uint64_t bytes, uint64_t align, uint64_t* offset) {  // blocks_lock_ held
@@ -3522,13 +3548,18 @@ class Host {
         frame_hint_.report(static_cast<int64_t>(now - since_ns), static_cast<int64_t>(period_ns),
                            static_cast<int64_t>(clamped_gpu), drawn);
       }
-      // Pick up lazily spawned frame/vGPU threads (rvg-lane-*, rvg-ring0-*) that appear
-      // after QueueCreate or within apply_placement()'s 500 ms cooldown.
+      // Pick up lazily spawned frame/vGPU threads (rvg-lane-*, rvg-ring0-*) on a background
+      // worker so /proc/self/task scans never stall the display presentation thread.
       static std::atomic<uint64_t> last_placement_ns{0};
       uint64_t prev = last_placement_ns.load(std::memory_order_relaxed);
       if (now - prev >= 2000000000ull &&
-          last_placement_ns.compare_exchange_strong(prev, now, std::memory_order_relaxed))
-        perf_.apply_placement();
+          last_placement_ns.compare_exchange_strong(prev, now, std::memory_order_relaxed)) {
+        {
+          std::lock_guard<std::mutex> pl(placement_lock_);
+          placement_requested_ = true;
+        }
+        placement_cv_.notify_one();
+      }
     }
     return kIOReturnSuccess;
   }
@@ -3664,8 +3695,14 @@ class Host {
   // Take blocks_lock_ before lock_, and never wait for it while holding surface_lock_.
   std::mutex blocks_lock_;
   std::condition_variable blocks_changed_;
-  uint32_t reclaiming_ = 0;  // detached blocks currently being zeroed off blocks_lock_
+  std::condition_variable reclaim_cv_;
+  std::vector<std::pair<uint64_t, uint64_t>> reclaim_queue_;
+  uint32_t reclaiming_ = 0;  // detached blocks queued or currently being zeroed off blocks_lock_
   std::map<uint64_t, uint64_t> free_;  // region offset -> bytes, no two adjacent
+
+  std::mutex placement_lock_;
+  std::condition_variable placement_cv_;
+  bool placement_requested_ = false;
 
   void on_peer_gone(uint64_t watch_id) {
     std::lock_guard<std::mutex> hold(lock_);
