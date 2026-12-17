@@ -1,6 +1,7 @@
 <p align="center">
   <img src="assets/isung-logo.svg" alt="iSung Logo" width="126">
 </p>
+
 [![Get it on Orion Store](https://raw.githubusercontent.com/RookieEnough/Orion-Store/main/assets/orion-badge.png)](https://rookieenough.github.io/Orion-Data/app/?id=isung)
 
 # iSung
