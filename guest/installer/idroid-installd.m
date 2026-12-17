@@ -359,7 +359,8 @@ static enum AdhocSignResult signBinary(NSString* path, NSMutableDictionary<NSStr
   id exe = info[@"CFBundleExecutable"];
   BOOL main = [exe isKindOfClass:NSString.class] && [exe isEqualToString:path.lastPathComponent] &&
               ([dir.pathExtension isEqualToString:@"app"] || [dir.pathExtension isEqualToString:@"appex"]);
-  struct AdhocSignInfo sign = {ident.UTF8String, kSideloadTeam, NULL, 0, NULL, 0, !allowResign};
+  struct AdhocSignInfo sign = {ident.UTF8String, kSideloadTeam, NULL, 0, NULL, 0, !allowResign,
+                               (bool)(main && allowResign)};
   uint8_t *xml = NULL, *der = NULL;
   if (main && !adhoc_app_entitlements(kSideloadTeam, ident.UTF8String, &xml, &sign.ents_xml_len, &der,
                                       &sign.ents_der_len))

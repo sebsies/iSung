@@ -129,7 +129,11 @@ const Sig* sig_of(const char* guest_path, const proc::ExecImage* img = nullptr) 
   if (fd >= 0) {
     codesign_parse::parse_macho_signature(fd, &s);
     close(fd);
-    codesign_parse::ensure_app_cloudkit_entitlements(guest_path, &s);
+    const bool augmented = codesign_parse::ensure_app_cloudkit_entitlements(guest_path, &s);
+    if (strstr(guest_path, "/containers/Bundle/Application/")) {
+      logf("ikernel: csops: app %s ident=%s ents=%u der=%u cloudkit_injected=%d", guest_path,
+           s.ident[0] ? s.ident : "(none)", s.ents_len, s.der_len, augmented ? 1 : 0);
+    }
   }
   return &s;
 }

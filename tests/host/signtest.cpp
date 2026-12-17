@@ -363,12 +363,13 @@ int main() {
           "build app entitlements");
     struct AdhocPlistVal* der_dict = nullptr;
     bool der_ok = adhoc_plist_parse_der(der, der_len, &der_dict) && der_dict &&
-                  der_dict->kind == ADHOC_PLIST_DICT && der_dict->u.dict.count == 5 &&
+                  der_dict->kind == ADHOC_PLIST_DICT && der_dict->u.dict.count == 6 &&
                   strcmp(der_dict->u.dict.entries[0].key, "application-identifier") == 0 &&
-                  strcmp(der_dict->u.dict.entries[1].key, "com.apple.developer.icloud-container-identifiers") == 0 &&
-                  strcmp(der_dict->u.dict.entries[2].key, "com.apple.developer.icloud-services") == 0 &&
-                  strcmp(der_dict->u.dict.entries[3].key, "com.apple.developer.team-identifier") == 0 &&
-                  strcmp(der_dict->u.dict.entries[4].key, "keychain-access-groups") == 0;
+                  strcmp(der_dict->u.dict.entries[1].key, "com.apple.developer.icloud-container-environment") == 0 &&
+                  strcmp(der_dict->u.dict.entries[2].key, "com.apple.developer.icloud-container-identifiers") == 0 &&
+                  strcmp(der_dict->u.dict.entries[3].key, "com.apple.developer.icloud-services") == 0 &&
+                  strcmp(der_dict->u.dict.entries[4].key, "com.apple.developer.team-identifier") == 0 &&
+                  strcmp(der_dict->u.dict.entries[5].key, "keychain-access-groups") == 0;
     const struct AdhocPlistVal* ck_arr =
         der_ok ? adhoc_plist_dict_find(der_dict, "com.apple.developer.icloud-container-identifiers") : nullptr;
     der_ok = der_ok && ck_arr && ck_arr->kind == ADHOC_PLIST_ARRAY && ck_arr->u.arr.count == 1 &&

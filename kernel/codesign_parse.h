@@ -277,6 +277,16 @@ inline std::vector<uint8_t> der_wrap(uint8_t tag, const uint8_t* data, size_t le
   return out;
 }
 
+inline std::vector<uint8_t> der_string_entry(const std::string& key, const std::string& val) {
+  auto k = der_wrap(0x0Cu, reinterpret_cast<const uint8_t*>(key.data()), key.size());
+  auto s = der_wrap(0x0Cu, reinterpret_cast<const uint8_t*>(val.data()), val.size());
+  std::vector<uint8_t> pair;
+  pair.reserve(k.size() + s.size());
+  pair.insert(pair.end(), k.begin(), k.end());
+  pair.insert(pair.end(), s.begin(), s.end());
+  return der_wrap(0x30u, pair.data(), pair.size());
+}
+
 inline std::vector<uint8_t> der_string_array_entry(const std::string& key,
                                                    const std::string& item) {
   auto k = der_wrap(0x0Cu, reinterpret_cast<const uint8_t*>(key.data()), key.size());
@@ -295,19 +305,21 @@ inline std::vector<uint8_t> der_string_array_entry(const std::string& key,
 // games that call [CKContainer defaultContainer] to abort with:
 //   CKException: 'containerIdentifier can not be nil'
 // For third-party apps under /containers/Bundle/Application/, ensure both XML (0xfade7171) and
-// DER (0xfade7172) entitlement blobs carry default iCloud.<ident> / CloudKit entries when absent,
-// preserving all existing entitlements untouched.
-inline void ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* s) {
-  if (!guest_path || !s || !s->ident[0]) return;
+// DER (0xfade7172) entitlement blobs carry default iCloud.<ident> / CloudKit / Production entries
+// when absent, preserving all existing entitlements untouched.
+inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* s) {
+  if (!guest_path || !s || !s->ident[0]) return false;
   static constexpr const char* kPrivPrefix = "/private/var/containers/Bundle/Application/";
   static constexpr const char* kVarPrefix = "/var/containers/Bundle/Application/";
   if (strncmp(guest_path, kPrivPrefix, strlen(kPrivPrefix)) != 0 &&
       strncmp(guest_path, kVarPrefix, strlen(kVarPrefix)) != 0)
-    return;
+    return false;
 
+  static constexpr const char* kEnvKey = "com.apple.developer.icloud-container-environment";
   static constexpr const char* kContainersKey = "com.apple.developer.icloud-container-identifiers";
   static constexpr const char* kServicesKey = "com.apple.developer.icloud-services";
   const std::string container = std::string("iCloud.") + s->ident;
+  bool changed = false;
 
   // 1. XML entitlements blob (0xfade7171).
   {
@@ -315,12 +327,18 @@ inline void ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
     if (s->ents && s->ents_len > 8 && be32(s->ents) == 0xfade7171u) {
       xml.assign(reinterpret_cast<const char*>(s->ents + 8), s->ents_len - 8);
     }
+    const bool has_env = xml.find(std::string("<key>") + kEnvKey + "</key>") != std::string::npos;
     const bool has_containers =
         xml.find(std::string("<key>") + kContainersKey + "</key>") != std::string::npos;
     const bool has_services =
         xml.find(std::string("<key>") + kServicesKey + "</key>") != std::string::npos;
-    if (!has_containers || !has_services) {
+    if (!has_env || !has_containers || !has_services) {
       std::string insert;
+      if (!has_env) {
+        insert += "\t<key>";
+        insert += kEnvKey;
+        insert += "</key>\n\t<string>Production</string>\n";
+      }
       if (!has_containers) {
         insert += "\t<key>";
         insert += kContainersKey;
@@ -348,6 +366,7 @@ inline void ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
       detail::put_be32(blob.data() + 4, static_cast<uint32_t>(blob.size()));
       memcpy(blob.data() + 8, xml.data(), xml.size());
       replace_blob(&s->ents, &s->ents_len, blob.data(), static_cast<uint32_t>(blob.size()));
+      changed = true;
     }
   }
 
@@ -359,6 +378,7 @@ inline void ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
       std::vector<uint8_t> tlv;
     };
     std::vector<Entry> entries;
+    bool has_env = false;
     bool has_containers = false;
     bool has_services = false;
     bool der_ok = true;
@@ -395,6 +415,7 @@ inline void ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
               break;
             }
             std::string key(reinterpret_cast<const char*>(kval), klen);
+            if (key == kEnvKey) has_env = true;
             if (key == kContainersKey) has_containers = true;
             if (key == kServicesKey) has_services = true;
             entries.push_back({std::move(key), std::vector<uint8_t>(ep, enext)});
@@ -408,7 +429,10 @@ inline void ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
       }
     }
 
-    if (der_ok && (!has_containers || !has_services)) {
+    if (der_ok && (!has_env || !has_containers || !has_services)) {
+      if (!has_env) {
+        entries.push_back({kEnvKey, detail::der_string_entry(kEnvKey, "Production")});
+      }
       if (!has_containers) {
         entries.push_back(
             {kContainersKey, detail::der_string_array_entry(kContainersKey, container)});
@@ -429,8 +453,10 @@ inline void ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
       detail::put_be32(blob.data() + 4, static_cast<uint32_t>(blob.size()));
       memcpy(blob.data() + 8, app_tlv.data(), app_tlv.size());
       replace_blob(&s->der, &s->der_len, blob.data(), static_cast<uint32_t>(blob.size()));
+      changed = true;
     }
   }
+  return changed;
 }
 
 }  // namespace idroid::trap::codesign_parse

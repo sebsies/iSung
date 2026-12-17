@@ -105,6 +105,7 @@ struct AdhocSignInfo {
   const uint8_t* ents_der;
   size_t ents_der_len;
   bool keep_existing_signature;
+  bool ensure_cloudkit;
 };
 
 static inline uint32_t adhoc_le32(const uint8_t* p) {
@@ -1257,13 +1258,21 @@ static inline enum AdhocEntsPrep adhoc_prepare_resign_entitlements(
 
   struct AdhocPlistVal *xml_dict = NULL, *der_dict = NULL, *caller_dict = NULL, *base = NULL;
   enum AdhocEntsPrep res = ADHOC_ENTS_SKIP;
-  bool caller_ok = false;
-  if (has_der && (!adhoc_plist_parse_der(der_p, der_n, &der_dict) || adhoc_plist_has_keychain(der_dict))) {
-    goto done;
+  bool caller_ok = false, has_kc = false, has_ck = false, need_ck = false;
+  if (has_der && !adhoc_plist_parse_der(der_p, der_n, &der_dict)) goto done;
+  if (has_xml && !adhoc_plist_parse_xml(xml_p, xml_n, &xml_dict)) goto done;
+  has_kc = (der_dict && adhoc_plist_has_keychain(der_dict)) ||
+           (xml_dict && adhoc_plist_has_keychain(xml_dict));
+  {
+    const struct AdhocPlistVal* d = xml_dict ? xml_dict : der_dict;
+    const struct AdhocPlistVal* cks =
+        d ? adhoc_plist_dict_find(d, "com.apple.developer.icloud-container-identifiers") : NULL;
+    const struct AdhocPlistVal* env =
+        d ? adhoc_plist_dict_find(d, "com.apple.developer.icloud-container-environment") : NULL;
+    has_ck = cks && cks->kind == ADHOC_PLIST_ARRAY && cks->u.arr.count > 0 && env != NULL;
   }
-  if (has_xml && (!adhoc_plist_parse_xml(xml_p, xml_n, &xml_dict) || adhoc_plist_has_keychain(xml_dict))) {
-    goto done;
-  }
+  need_ck = info && info->ensure_cloudkit && !has_ck;
+  if (has_kc && !need_ck) goto done;
 
   base = xml_dict ? xml_dict : der_dict;
   if (xml_dict && der_dict) {
@@ -1290,8 +1299,15 @@ static inline enum AdhocEntsPrep adhoc_prepare_resign_entitlements(
   if (!caller_ok) goto done;
 
   for (size_t i = 0; i < caller_dict->u.dict.count; ++i) {
+    const char* k = caller_dict->u.dict.entries[i].key;
+    if (has_kc) {
+      // Existing binary already has keychain entitlements: only fill in missing/empty CloudKit keys.
+      if (strncmp(k, "com.apple.developer.icloud-", 27) != 0) continue;
+      const struct AdhocPlistVal* ex = adhoc_plist_dict_find(base, k);
+      if (ex && !(ex->kind == ADHOC_PLIST_ARRAY && ex->u.arr.count == 0)) continue;
+    }
     struct AdhocPlistVal* clone = adhoc_plist_clone(caller_dict->u.dict.entries[i].val);
-    if (!clone || !adhoc_plist_dict_put(base, caller_dict->u.dict.entries[i].key, clone)) {
+    if (!clone || !adhoc_plist_dict_put(base, k, clone)) {
       adhoc_plist_free(clone);
       res = ADHOC_ENTS_ERROR;
       goto done;
@@ -1908,7 +1924,9 @@ static inline bool adhoc_app_entitlements(const char* team, const char* bundle_i
                   "\t<key>application-identifier</key>\n\t<string>");
   adhoc_bytes_xml_text(&x, app);
   adhoc_bytes_str(&x,
-                  "</string>\n\t<key>com.apple.developer.icloud-container-identifiers</key>\n"
+                  "</string>\n\t<key>com.apple.developer.icloud-container-environment</key>\n"
+                  "\t<string>Production</string>\n"
+                  "\t<key>com.apple.developer.icloud-container-identifiers</key>\n"
                   "\t<array>\n\t\t<string>");
   adhoc_bytes_xml_text(&x, ck);
   adhoc_bytes_str(&x,
@@ -1924,6 +1942,9 @@ static inline bool adhoc_app_entitlements(const char* team, const char* bundle_i
   struct AdhocBytes v = {NULL, 0, 0, false}, dict = v, arr = v, body = v, d = v;
   adhoc_bytes_der_string(&v, app);
   adhoc_bytes_der_entry(&dict, "application-identifier", &v);
+  v.len = 0;
+  adhoc_bytes_der_string(&v, "Production");
+  adhoc_bytes_der_entry(&dict, "com.apple.developer.icloud-container-environment", &v);
   v.len = 0;
   arr.len = 0;
   adhoc_bytes_der_string(&arr, ck);

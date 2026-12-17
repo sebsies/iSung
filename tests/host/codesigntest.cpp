@@ -353,11 +353,12 @@ int main() {
         ep = enext;
       }
     }
-    check(der_valid && der_keys.size() == 4 &&
+    check(der_valid && der_keys.size() == 5 &&
               der_keys[0] == "application-identifier" &&
-              der_keys[1] == "com.apple.developer.icloud-container-identifiers" &&
-              der_keys[2] == "com.apple.developer.icloud-services" &&
-              der_keys[3] == "keychain-access-groups",
+              der_keys[1] == "com.apple.developer.icloud-container-environment" &&
+              der_keys[2] == "com.apple.developer.icloud-container-identifiers" &&
+              der_keys[3] == "com.apple.developer.icloud-services" &&
+              der_keys[4] == "keychain-access-groups",
           "DER entitlements contain sorted keys including CloudKit entries");
     cp::free_parsed_sig(&sig);
   }
