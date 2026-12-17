@@ -370,9 +370,10 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
     }
   }
 
-  // 2. DER entitlements blob (0xfade7172): preserve existing entries verbatim and insert missing
-  // CloudKit entries in strict lexicographical key order for CoreEntitlements binary search.
-  {
+  // 2. DER entitlements blob (0xfade7172): only augment when the binary already carries a DER
+  // blob. For XML-only binaries (s->der == nullptr), leave s->der null so SecTask reads the full
+  // augmented XML entitlements instead of a partial DER missing application-identifier/etc.
+  if (s->der && s->der_len > 8 && be32(s->der) == 0xfade7172u) {
     struct Entry {
       std::string key;
       std::vector<uint8_t> tlv;
@@ -383,50 +384,48 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
     bool has_services = false;
     bool der_ok = true;
 
-    if (s->der && s->der_len > 8 && be32(s->der) == 0xfade7172u) {
-      const uint8_t* p = s->der + 8;
-      const uint8_t* end = s->der + s->der_len;
-      uint8_t app_tag = 0;
-      const uint8_t *app_val = nullptr, *app_next = nullptr;
-      size_t app_len = 0;
-      if (detail::der_read_tlv(p, end, &app_tag, &app_val, &app_len, &app_next) &&
-          app_tag == 0x70u) {
-        const uint8_t* bp = app_val;
-        const uint8_t* bend = app_val + app_len;
-        uint8_t ver_tag = 0, dict_tag = 0;
-        const uint8_t *ver_val = nullptr, *ver_next = nullptr;
-        const uint8_t *dict_val = nullptr, *dict_next = nullptr;
-        size_t ver_len = 0, dict_len = 0;
-        if (detail::der_read_tlv(bp, bend, &ver_tag, &ver_val, &ver_len, &ver_next) &&
-            ver_tag == 0x02u &&
-            detail::der_read_tlv(ver_next, bend, &dict_tag, &dict_val, &dict_len, &dict_next) &&
-            dict_tag == 0xB0u) {
-          const uint8_t* ep = dict_val;
-          const uint8_t* eend = dict_val + dict_len;
-          while (ep < eend) {
-            uint8_t etag = 0, ktag = 0;
-            const uint8_t *eval = nullptr, *enext = nullptr;
-            const uint8_t *kval = nullptr, *knext = nullptr;
-            size_t elen = 0, klen = 0;
-            if (!detail::der_read_tlv(ep, eend, &etag, &eval, &elen, &enext) || etag != 0x30u ||
-                !detail::der_read_tlv(eval, eval + elen, &ktag, &kval, &klen, &knext) ||
-                ktag != 0x0Cu) {
-              der_ok = false;
-              break;
-            }
-            std::string key(reinterpret_cast<const char*>(kval), klen);
-            if (key == kEnvKey) has_env = true;
-            if (key == kContainersKey) has_containers = true;
-            if (key == kServicesKey) has_services = true;
-            entries.push_back({std::move(key), std::vector<uint8_t>(ep, enext)});
-            ep = enext;
+    const uint8_t* p = s->der + 8;
+    const uint8_t* end = s->der + s->der_len;
+    uint8_t app_tag = 0;
+    const uint8_t *app_val = nullptr, *app_next = nullptr;
+    size_t app_len = 0;
+    if (detail::der_read_tlv(p, end, &app_tag, &app_val, &app_len, &app_next) &&
+        app_tag == 0x70u) {
+      const uint8_t* bp = app_val;
+      const uint8_t* bend = app_val + app_len;
+      uint8_t ver_tag = 0, dict_tag = 0;
+      const uint8_t *ver_val = nullptr, *ver_next = nullptr;
+      const uint8_t *dict_val = nullptr, *dict_next = nullptr;
+      size_t ver_len = 0, dict_len = 0;
+      if (detail::der_read_tlv(bp, bend, &ver_tag, &ver_val, &ver_len, &ver_next) &&
+          ver_tag == 0x02u &&
+          detail::der_read_tlv(ver_next, bend, &dict_tag, &dict_val, &dict_len, &dict_next) &&
+          dict_tag == 0xB0u) {
+        const uint8_t* ep = dict_val;
+        const uint8_t* eend = dict_val + dict_len;
+        while (ep < eend) {
+          uint8_t etag = 0, ktag = 0;
+          const uint8_t *eval = nullptr, *enext = nullptr;
+          const uint8_t *kval = nullptr, *knext = nullptr;
+          size_t elen = 0, klen = 0;
+          if (!detail::der_read_tlv(ep, eend, &etag, &eval, &elen, &enext) || etag != 0x30u ||
+              !detail::der_read_tlv(eval, eval + elen, &ktag, &kval, &klen, &knext) ||
+              ktag != 0x0Cu) {
+            der_ok = false;
+            break;
           }
-        } else {
-          der_ok = false;
+          std::string key(reinterpret_cast<const char*>(kval), klen);
+          if (key == kEnvKey) has_env = true;
+          if (key == kContainersKey) has_containers = true;
+          if (key == kServicesKey) has_services = true;
+          entries.push_back({std::move(key), std::vector<uint8_t>(ep, enext)});
+          ep = enext;
         }
       } else {
         der_ok = false;
       }
+    } else {
+      der_ok = false;
     }
 
     if (der_ok && (!has_env || !has_containers || !has_services)) {

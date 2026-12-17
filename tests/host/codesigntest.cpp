@@ -361,6 +361,24 @@ int main() {
               der_keys[4] == "keychain-access-groups",
           "DER entitlements contain sorted keys including CloudKit entries");
     cp::free_parsed_sig(&sig);
+
+    // XML-only binary (no DER slot) must NOT fabricate a partial DER that shadows XML entitlements.
+    auto sb_xml_only = build_superblob({
+        {0, cd},
+        {5, build_blob(0xfade7171, xml_in, strlen(xml_in))},
+    });
+    fd = make_memfd(build_thin_macho(sb_xml_only));
+    cp::ParsedSig sig_xo{};
+    check(fd >= 0 && cp::parse_macho_signature(fd, &sig_xo), "XML-only app signature parses");
+    if (fd >= 0) close(fd);
+    cp::ensure_app_cloudkit_entitlements(
+        "/private/var/containers/Bundle/Application/UUID/WHATTHECAR.app/WHATTHECAR", &sig_xo);
+    std::string xo_out(reinterpret_cast<const char*>(sig_xo.ents + 8), sig_xo.ents_len - 8);
+    check(sig_xo.der == nullptr && sig_xo.der_len == 0 &&
+              xo_out.find("<string>iCloud.com.triband.whatthecar</string>") != std::string::npos &&
+              xo_out.find("<key>application-identifier</key>") != std::string::npos,
+          "XML-only app keeps der=null and preserves all XML keys with CloudKit added");
+    cp::free_parsed_sig(&sig_xo);
   }
 
   printf("codesigntest: %s\n", failures == 0 ? "PASS" : "FAIL");
