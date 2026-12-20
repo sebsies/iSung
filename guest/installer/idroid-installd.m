@@ -261,12 +261,15 @@ static NSURL* container(NSString* cls, NSString* bundleID, NSError** err) {
   return [[NSClassFromString(cls) containerWithIdentifier:bundleID createIfNecessary:YES existed:&existed error:err] url];
 }
 
-// Register a bundle's app-group entitlement with containermanagerd so LaunchServices
-// rebuilds populate LSBundleRecord.groupContainerURLs (required by FileProvider).
-static BOOL registerAppGroup(NSString* ident, uint64_t dataClass, NSString* parentID, NSString* groupID) {
+// Register a bundle's app-group entitlements with containermanagerd so LaunchServices
+// rebuilds populate LSBundleRecord.groupContainerURLs (required by FileProvider and apps
+// like Delta that call containerURLForSecurityApplicationGroupIdentifier:).
+static BOOL registerAppGroups(NSString* ident, uint64_t dataClass, NSString* parentID,
+                              NSArray<NSString*>* groupIDs) {
   static uint64_t (*setCS)(const char*, void*, void*);
   static void* (*cfToXpc)(CFTypeRef);
   static void (*xpcRel)(void*);
+  if (!groupIDs.count) return YES;
   if (!setCS) {
     setCS = dlsym(RTLD_DEFAULT, "container_set_code_signing_info_for_identifier");
     cfToXpc = dlsym(RTLD_DEFAULT, "_CFXPCCreateXPCObjectFromCFObject");
@@ -275,7 +278,7 @@ static BOOL registerAppGroup(NSString* ident, uint64_t dataClass, NSString* pare
   if (!setCS || !cfToXpc || !xpcRel) return NO;
   NSDictionary* csInfo = @{
     @"com.apple.MobileContainerManager.Entitlements": @{
-      @"com.apple.security.application-groups": @[groupID],
+      @"com.apple.security.application-groups": groupIDs,
     },
   };
   NSMutableDictionary* opts = [NSMutableDictionary dictionaryWithObject:@(dataClass)
@@ -291,8 +294,81 @@ static BOOL registerAppGroup(NSString* ident, uint64_t dataClass, NSString* pare
   uint64_t status = setCS(ident.UTF8String, xInfo, xOpts);
   xpcRel(xInfo);
   xpcRel(xOpts);
-  if (status != 1) NSLog(@"container_set_code_signing_info_for_identifier(%@) failed: %llu", ident, status);
+  if (status != 1)
+    NSLog(@"container_set_code_signing_info_for_identifier(%@, %@) failed: %llu", ident, groupIDs, status);
   return status == 1;
+}
+
+static BOOL registerAppGroup(NSString* ident, uint64_t dataClass, NSString* parentID, NSString* groupID) {
+  return registerAppGroups(ident, dataClass, parentID, @[groupID]);
+}
+
+// Create shared containers and register com.apple.security.application-groups entitlements
+// read from an app's main executable, matching MobileInstallation's provisioning step.
+static void provisionAppGroupsForBundle(NSString* appDir, NSString* bundleID, NSDictionary* info) {
+  if (!appDir.length || !bundleID.length || ![info isKindOfClass:NSDictionary.class]) return;
+  NSString* exe = info[@"CFBundleExecutable"];
+  if (![exe isKindOfClass:NSString.class] || !exe.length || ![exe isEqualToString:exe.lastPathComponent])
+    return;
+  NSString* exePath = [appDir stringByAppendingPathComponent:exe];
+  uint8_t* xml = NULL;
+  size_t xmlLen = 0;
+  if (!adhoc_extract_xml_entitlements(exePath.fileSystemRepresentation, &xml, &xmlLen) || !xml)
+    return;
+  NSData* data = [NSData dataWithBytesNoCopy:xml length:xmlLen freeWhenDone:YES];
+  NSDictionary* ents = [NSPropertyListSerialization propertyListWithData:data
+                                                                 options:NSPropertyListImmutable
+                                                                  format:NULL
+                                                                   error:nil];
+  if (![ents isKindOfClass:NSDictionary.class]) return;
+  id rawGroups = ents[@"com.apple.security.application-groups"];
+  if (![rawGroups isKindOfClass:NSArray.class]) return;
+  NSMutableArray<NSString*>* groups = [NSMutableArray array];
+  for (id g in (NSArray*)rawGroups) {
+    if ([g isKindOfClass:NSString.class] && ((NSString*)g).length && ![groups containsObject:g])
+      [groups addObject:g];
+  }
+  if (!groups.count) return;
+  for (NSString* groupID in groups) {
+    NSError* err = nil;
+    NSURL* groupURL = container(@"MCMSharedDataContainer", groupID, &err);
+    if (!groupURL)
+      NSLog(@"%@: cannot create app group %@: %@", bundleID, groupID, err.localizedDescription);
+  }
+  if (!registerAppGroups(bundleID, 2 /* app data */, nil, groups))
+    NSLog(@"%@: cannot register app groups %@ with ContainerManager", bundleID, groups);
+  else
+    NSLog(@"%@: provisioned app groups %@", bundleID, groups);
+}
+
+// One-time startup sweep so already-installed IPAs (e.g. Delta) receive their shared app-group
+// containers without needing to be reinstalled.
+static void provisionInstalledAppGroups(void) {
+  NSFileManager* fm = NSFileManager.defaultManager;
+  NSString* root = @"/private/var/containers/Bundle/Application";
+  NSArray<NSString*>* uuids = [fm contentsOfDirectoryAtPath:root error:nil];
+  for (NSString* u in uuids) {
+    if ([u hasPrefix:@"."]) continue;
+    NSString* dir = [root stringByAppendingPathComponent:u];
+    NSArray<NSString*>* items = [fm contentsOfDirectoryAtPath:dir error:nil];
+    for (NSString* item in items) {
+      if (![item hasSuffix:@".app"]) continue;
+      @autoreleasepool {
+        NSString* appDir = [dir stringByAppendingPathComponent:item];
+        NSData* plist = [NSData dataWithContentsOfFile:[appDir stringByAppendingPathComponent:@"Info.plist"]];
+        NSDictionary* info = plist ? [NSPropertyListSerialization propertyListWithData:plist
+                                                                               options:NSPropertyListImmutable
+                                                                                format:NULL
+                                                                                 error:nil] : nil;
+        if (![info isKindOfClass:NSDictionary.class]) continue;
+        NSString* bundleID = info[@"CFBundleIdentifier"];
+        if (![bundleID isKindOfClass:NSString.class] || !bundleID.length) continue;
+        if ([bundleID isEqual:@"dev.idroid.install"]) continue;
+        if ([bundleID hasPrefix:@"com.apple."]) continue;
+        provisionAppGroupsForBundle(appDir, bundleID, info);
+      }
+    }
+  }
 }
 
 // Android stores a job record before publishing the payload. Preserve alerts for
@@ -560,6 +636,8 @@ static NSString* installEntry(NSString* entry, NSString** name, NSString** insta
     else if (!registerAppGroup(bundleID, 2 /* app data */, nil, groupID) ||
              !registerAppGroup(extID, 4 /* plugin data */, bundleID, groupID))
       NSLog(@"Cannot register the Android folder group with ContainerManager.");
+  } else {
+    provisionAppGroupsForBundle(app, bundleID, info);
   }
   LSApplicationWorkspace* ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
   NSString* failure = replaceInstall(entry, bundle.path, bundleID, apps[0], [ws applicationIsInstalled:bundleID],
@@ -747,6 +825,7 @@ int main(int argc, char **argv) {
     watchOrientationLock();
     watchHome();  // first: SpringBoard may finish while the inbox is scanned
     dlopen("/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager", RTLD_NOW);
+    provisionInstalledAppGroups();
     [NSFileManager.defaultManager createDirectoryAtPath:kInbox withIntermediateDirectories:YES attributes:nil error:nil];
     NSString* wake = [kInbox stringByAppendingPathComponent:@".wake"];
     struct stat st;

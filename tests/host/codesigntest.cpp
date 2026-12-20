@@ -379,6 +379,36 @@ int main() {
               xo_out.find("<key>application-identifier</key>") != std::string::npos,
           "XML-only app keeps der=null and preserves all XML keys with CloudKit added");
     cp::free_parsed_sig(&sig_xo);
+
+    // XML-only binary carrying EMPTY CloudKit keys must have them populated.
+    const char* xml_empty =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<plist version=\"1.0\"><dict>\n"
+        "\t<key>com.apple.developer.icloud-container-identifiers</key><array/>\n"
+        "\t<key>com.apple.developer.icloud-services</key><array></array>\n"
+        "\t<key>com.apple.developer.icloud-container-environment</key><string/>\n"
+        "</dict></plist>\n";
+    auto sb_empty = build_superblob({
+        {0, cd},
+        {5, build_blob(0xfade7171, xml_empty, strlen(xml_empty))},
+    });
+    fd = make_memfd(build_thin_macho(sb_empty));
+    cp::ParsedSig sig_empty{};
+    check(fd >= 0 && cp::parse_macho_signature(fd, &sig_empty), "empty CloudKit app parses");
+    if (fd >= 0) close(fd);
+    check(cp::ensure_app_cloudkit_entitlements(
+              "/private/var/containers/Bundle/Application/UUID/WHATTHECAR.app/WHATTHECAR",
+              &sig_empty),
+          "empty CloudKit arrays/string trigger injection");
+    std::string emp_out(reinterpret_cast<const char*>(sig_empty.ents + 8), sig_empty.ents_len - 8);
+    check(sig_empty.der == nullptr && sig_empty.der_len == 0 &&
+              emp_out.find("<string>iCloud.com.triband.whatthecar</string>") != std::string::npos &&
+              emp_out.find("<string>CloudKit</string>") != std::string::npos &&
+              emp_out.find("<string>Production</string>") != std::string::npos &&
+              emp_out.find("<array/>") == std::string::npos &&
+              emp_out.find("<string/>") == std::string::npos,
+          "empty CloudKit arrays/string are filled while keeping der=null");
+    cp::free_parsed_sig(&sig_empty);
   }
 
   printf("codesigntest: %s\n", failures == 0 ? "PASS" : "FAIL");

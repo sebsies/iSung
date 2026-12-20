@@ -299,14 +299,62 @@ inline std::vector<uint8_t> der_string_array_entry(const std::string& key,
   return der_wrap(0x30u, pair.data(), pair.size());
 }
 
+inline size_t skip_xml_ws(const std::string& xml, size_t pos) {
+  while (pos < xml.size() &&
+         (xml[pos] == ' ' || xml[pos] == '\t' || xml[pos] == '\n' || xml[pos] == '\r'))
+    ++pos;
+  return pos;
+}
+
+inline bool xml_replace_empty_array(std::string* xml, const char* key, const std::string& elem) {
+  const std::string tag = std::string("<key>") + key + "</key>";
+  size_t pos = xml->find(tag);
+  if (pos == std::string::npos) return false;
+  const size_t val_start = skip_xml_ws(*xml, pos + tag.size());
+  const std::string replacement =
+      "<array>\n\t\t<string>" + xml_escape(elem) + "</string>\n\t</array>";
+  if (xml->compare(val_start, 8, "<array/>") == 0) {
+    xml->replace(val_start, 8, replacement);
+    return true;
+  }
+  if (xml->compare(val_start, 7, "<array>") == 0) {
+    const size_t inner = skip_xml_ws(*xml, val_start + 7);
+    if (xml->compare(inner, 8, "</array>") == 0) {
+      xml->replace(val_start, (inner + 8) - val_start, replacement);
+      return true;
+    }
+  }
+  return false;
+}
+
+inline bool xml_replace_empty_string(std::string* xml, const char* key, const char* val) {
+  const std::string tag = std::string("<key>") + key + "</key>";
+  size_t pos = xml->find(tag);
+  if (pos == std::string::npos) return false;
+  const size_t val_start = skip_xml_ws(*xml, pos + tag.size());
+  const std::string replacement = std::string("<string>") + val + "</string>";
+  if (xml->compare(val_start, 9, "<string/>") == 0) {
+    xml->replace(val_start, 9, replacement);
+    return true;
+  }
+  if (xml->compare(val_start, 8, "<string>") == 0) {
+    const size_t inner = skip_xml_ws(*xml, val_start + 8);
+    if (xml->compare(inner, 9, "</string>") == 0) {
+      xml->replace(val_start, (inner + 9) - val_start, replacement);
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace detail
 
-// Sideloaded / decrypted IPAs often omit CloudKit entitlements, causing apps and Apple Arcade
-// games that call [CKContainer defaultContainer] to abort with:
+// Sideloaded / decrypted IPAs often omit CloudKit entitlements (or carry empty arrays),
+// causing apps and Apple Arcade games that call [CKContainer defaultContainer] to abort with:
 //   CKException: 'containerIdentifier can not be nil'
 // For third-party apps under /containers/Bundle/Application/, ensure both XML (0xfade7171) and
-// DER (0xfade7172) entitlement blobs carry default iCloud.<ident> / CloudKit / Production entries
-// when absent, preserving all existing entitlements untouched.
+// DER (0xfade7172) entitlement blobs carry non-empty iCloud.<ident> / CloudKit / Production
+// entries when absent or empty, preserving all other existing entitlements untouched.
 inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* s) {
   if (!guest_path || !s || !s->ident[0]) return false;
   static constexpr const char* kPrivPrefix = "/private/var/containers/Bundle/Application/";
@@ -332,6 +380,12 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
         xml.find(std::string("<key>") + kContainersKey + "</key>") != std::string::npos;
     const bool has_services =
         xml.find(std::string("<key>") + kServicesKey + "</key>") != std::string::npos;
+    bool xml_changed = false;
+    if (has_env) xml_changed |= detail::xml_replace_empty_string(&xml, kEnvKey, "Production");
+    if (has_containers)
+      xml_changed |= detail::xml_replace_empty_array(&xml, kContainersKey, container);
+    if (has_services)
+      xml_changed |= detail::xml_replace_empty_array(&xml, kServicesKey, "CloudKit");
     if (!has_env || !has_containers || !has_services) {
       std::string insert;
       if (!has_env) {
@@ -361,6 +415,9 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
               "<plist version=\"1.0\">\n<dict>\n" +
               insert + "</dict>\n</plist>\n";
       }
+      xml_changed = true;
+    }
+    if (xml_changed) {
       std::vector<uint8_t> blob(8 + xml.size());
       detail::put_be32(blob.data(), 0xfade7171u);
       detail::put_be32(blob.data() + 4, static_cast<uint32_t>(blob.size()));
@@ -415,10 +472,24 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
             break;
           }
           std::string key(reinterpret_cast<const char*>(kval), klen);
-          if (key == kEnvKey) has_env = true;
-          if (key == kContainersKey) has_containers = true;
-          if (key == kServicesKey) has_services = true;
-          entries.push_back({std::move(key), std::vector<uint8_t>(ep, enext)});
+          bool skip_empty = false;
+          if (key == kEnvKey || key == kContainersKey || key == kServicesKey) {
+            uint8_t vtag = 0;
+            const uint8_t *vval = nullptr, *vnext = nullptr;
+            size_t vlen = 0;
+            const bool v_ok = detail::der_read_tlv(knext, eval + elen, &vtag, &vval, &vlen, &vnext);
+            if (key == kEnvKey) {
+              if (v_ok && vtag == 0x0Cu && vlen == 0) skip_empty = true;
+              else has_env = true;
+            } else if (key == kContainersKey) {
+              if (v_ok && vtag == 0x30u && vlen == 0) skip_empty = true;
+              else has_containers = true;
+            } else {
+              if (v_ok && vtag == 0x30u && vlen == 0) skip_empty = true;
+              else has_services = true;
+            }
+          }
+          if (!skip_empty) entries.push_back({std::move(key), std::vector<uint8_t>(ep, enext)});
           ep = enext;
         }
       } else {

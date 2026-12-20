@@ -1990,6 +1990,142 @@ static inline bool adhoc_app_entitlements(const char* team, const char* bundle_i
   return true;
 }
 
+// Extracts the embedded XML entitlements plist (CSSLOT_ENTITLEMENTS / 0xfade7171) from a thin
+// or fat arm64 Mach-O at `path`. On success returns true with a newly malloc()'d NUL-terminated
+// XML buffer in *out_xml and its byte length (excluding the NUL) in *out_len.
+static inline bool adhoc_extract_xml_entitlements(const char* path, uint8_t** out_xml,
+                                                  size_t* out_len) {
+  if (!path || !out_xml || !out_len) return false;
+  *out_xml = NULL;
+  *out_len = 0;
+
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return false;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || st.st_size < 32) {
+    close(fd);
+    return false;
+  }
+  const uint64_t fsize = (uint64_t)st.st_size;
+  uint8_t hdr[32];
+  if (pread(fd, hdr, sizeof(hdr), 0) != (ssize_t)sizeof(hdr)) {
+    close(fd);
+    return false;
+  }
+
+  uint64_t slice_off = 0;
+  uint64_t slice_sz = fsize;
+  uint32_t magic = adhoc_le32(hdr);
+  if (adhoc_be32(hdr) == ADHOC_FAT_MAGIC_BE) {
+    uint32_t nfat = adhoc_be32(hdr + 4);
+    if (nfat == 0 || nfat > 32) {
+      close(fd);
+      return false;
+    }
+    bool found = false;
+    for (uint32_t i = 0; i < nfat; ++i) {
+      uint8_t arch[20];
+      off_t off = 8 + (off_t)i * 20;
+      if ((uint64_t)off + 20 > fsize || pread(fd, arch, sizeof(arch), off) != (ssize_t)sizeof(arch))
+        break;
+      uint32_t cputype = adhoc_be32(arch);
+      uint32_t foff = adhoc_be32(arch + 8);
+      uint32_t fsz = adhoc_be32(arch + 12);
+      if (cputype == ADHOC_CPU_TYPE_ARM64 && (uint64_t)foff + fsz <= fsize && fsz >= 32) {
+        slice_off = foff;
+        slice_sz = fsz;
+        found = true;
+        break;
+      }
+    }
+    if (!found || pread(fd, hdr, sizeof(hdr), (off_t)slice_off) != (ssize_t)sizeof(hdr)) {
+      close(fd);
+      return false;
+    }
+    magic = adhoc_le32(hdr);
+  }
+  if (magic != ADHOC_MH_MAGIC_64) {
+    close(fd);
+    return false;
+  }
+
+  uint32_t ncmds = adhoc_le32(hdr + 16);
+  uint32_t sizeofcmds = adhoc_le32(hdr + 20);
+  if (sizeofcmds > (16u << 20) || 32u + (uint64_t)sizeofcmds > slice_sz) {
+    close(fd);
+    return false;
+  }
+  uint8_t* cmds = (uint8_t*)malloc(sizeofcmds);
+  if (!cmds) {
+    close(fd);
+    return false;
+  }
+  if (pread(fd, cmds, sizeofcmds, (off_t)(slice_off + 32)) != (ssize_t)sizeofcmds) {
+    free(cmds);
+    close(fd);
+    return false;
+  }
+
+  uint32_t cs_off = 0, cs_sz = 0;
+  for (uint32_t i = 0, at = 0; i < ncmds && at + 8 <= sizeofcmds; ++i) {
+    uint32_t cmd = adhoc_le32(cmds + at);
+    uint32_t len = adhoc_le32(cmds + at + 4);
+    if (len < 8 || len > sizeofcmds - at) break;
+    if (cmd == ADHOC_LC_CODE_SIGNATURE && len >= 16) {
+      cs_off = adhoc_le32(cmds + at + 8);
+      cs_sz = adhoc_le32(cmds + at + 12);
+      break;
+    }
+    at += len;
+  }
+  free(cmds);
+
+  if (cs_sz < 12 || (uint64_t)cs_off + cs_sz > slice_sz || cs_sz > (32u << 20)) {
+    close(fd);
+    return false;
+  }
+  uint8_t* sb = (uint8_t*)malloc(cs_sz);
+  if (!sb) {
+    close(fd);
+    return false;
+  }
+  if (pread(fd, sb, cs_sz, (off_t)(slice_off + cs_off)) != (ssize_t)cs_sz) {
+    free(sb);
+    close(fd);
+    return false;
+  }
+  close(fd);
+
+  bool ok = false;
+  if (adhoc_be32(sb) == ADHOC_CSMAGIC_EMBEDDED_SIGNATURE) {
+    uint32_t sb_len = adhoc_be32(sb + 4);
+    uint32_t count = adhoc_be32(sb + 8);
+    if (sb_len <= cs_sz && count <= (sb_len - 12u) / 8u) {
+      for (uint32_t i = 0; i < count; ++i) {
+        uint32_t type = adhoc_be32(sb + 12u + i * 8u);
+        uint32_t boff = adhoc_be32(sb + 16u + i * 8u);
+        if (type != ADHOC_CSSLOT_ENTITLEMENTS) continue;
+        if ((uint64_t)boff + 8u > sb_len) break;
+        if (adhoc_be32(sb + boff) != ADHOC_CSMAGIC_EMBEDDED_ENTITLEMENTS) break;
+        uint32_t blen = adhoc_be32(sb + boff + 4u);
+        if (blen <= 8u || (uint64_t)boff + blen > sb_len) break;
+        size_t xlen = (size_t)(blen - 8u);
+        uint8_t* xml = (uint8_t*)malloc(xlen + 1u);
+        if (xml) {
+          memcpy(xml, sb + boff + 8u, xlen);
+          xml[xlen] = 0;
+          *out_xml = xml;
+          *out_len = xlen;
+          ok = true;
+        }
+        break;
+      }
+    }
+  }
+  free(sb);
+  return ok;
+}
+
 // Ad-hoc signs `path` with only an identifier: no team ID, no entitlements.
 static inline enum AdhocSignResult adhoc_sign_file(const char* path, const char* identifier) {
   struct AdhocSignInfo info = {identifier, NULL, NULL, 0, NULL, 0, false};

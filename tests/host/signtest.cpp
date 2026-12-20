@@ -1058,6 +1058,39 @@ int main() {
     }
   }
 
+  // 7. Extract XML entitlements from a signed binary
+  {
+    auto raw = make_macho(ADHOC_CPU_TYPE_ARM64, ADHOC_MH_EXECUTE, 0x4000, 0x60);
+    std::string ext_bin = std::string(dir) + "/ExtractEnts";
+    check(write_file(ext_bin, raw.data(), raw.size()), "write ExtractEnts fixture");
+    uint8_t* exml = NULL;
+    uint8_t* eder = NULL;
+    size_t exml_len = 0, eder_len = 0;
+    check(adhoc_app_entitlements("TEAM123456", "com.example.extract", &exml, &exml_len, &eder,
+                                 &eder_len),
+          "build ExtractEnts entitlements");
+    struct AdhocSignInfo ext_info = {"com.example.extract", "TEAM123456", exml, exml_len,
+                                     eder, eder_len, false};
+    check(adhoc_sign_file_info(ext_bin.c_str(), &ext_info) == ADHOC_SIGN_SIGNED,
+          "sign ExtractEnts with entitlements");
+    free(exml);
+    free(eder);
+    uint8_t* xml = NULL;
+    size_t xml_len = 0;
+    check(adhoc_extract_xml_entitlements(ext_bin.c_str(), &xml, &xml_len) && xml != NULL &&
+              xml_len > 0,
+          "adhoc_extract_xml_entitlements succeeds on signed binary");
+    if (xml) {
+      std::string s(reinterpret_cast<const char*>(xml), xml_len);
+      check(s.find("<key>application-identifier</key>") != std::string::npos &&
+                s.find("<string>TEAM123456.com.example.extract</string>") != std::string::npos &&
+                s.find("<string>iCloud.com.example.extract</string>") != std::string::npos,
+            "extracted XML contains application-identifier and CloudKit container");
+      free(xml);
+    }
+    unlink(ext_bin.c_str());
+  }
+
   rmdir(dir);
 
   if (failures) {

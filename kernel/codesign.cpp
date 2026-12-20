@@ -93,6 +93,37 @@ Sig* find(uint32_t h, const char* guest_path, const FileId& file) {
   return nullptr;
 }
 
+bool extract_ent_from_blob(const uint8_t* ents, uint32_t ents_len, const char* key, char* out,
+                           size_t cap) {
+  out[0] = 0;
+  if (!ents || ents_len <= 8) return false;
+  char want[200];
+  int n = snprintf(want, sizeof want, "<key>%s</key>", key);
+  const char* p = static_cast<const char*>(memmem(ents + 8, ents_len - 8, want, static_cast<size_t>(n)));
+  if (!p) return false;
+  const char* end = reinterpret_cast<const char*>(ents) + ents_len;
+  p += n;
+  auto skip = [&](const char* tag) {
+    while (p < end && (*p == ' ' || *p == '\n' || *p == '\t' || *p == '\r')) ++p;
+    size_t len = strlen(tag);
+    if (static_cast<size_t>(end - p) < len || memcmp(p, tag, len)) return false;
+    p += len;
+    return true;
+  };
+  if (skip("<false/>")) return false;
+  skip("<array>");
+  if (skip("<string>")) {
+    const char* e = static_cast<const char*>(memmem(p, static_cast<size_t>(end - p), "</string>", 9));
+    size_t len = e ? static_cast<size_t>(e - p) : 0;
+    if (len >= cap) len = cap - 1;
+    memcpy(out, p, len);
+    out[len] = 0;
+  } else {
+    snprintf(out, cap, "true");
+  }
+  return true;
+}
+
 // The signature of the executable at guest_path, or, given img, of the file a process
 // started from it runs (which may since have been replaced at that path).
 const Sig* sig_of(const char* guest_path, const proc::ExecImage* img = nullptr) {
@@ -131,8 +162,14 @@ const Sig* sig_of(const char* guest_path, const proc::ExecImage* img = nullptr) 
     close(fd);
     const bool augmented = codesign_parse::ensure_app_cloudkit_entitlements(guest_path, &s);
     if (strstr(guest_path, "/containers/Bundle/Application/")) {
-      logf("ikernel: csops: app %s ident=%s ents=%u der=%u cloudkit_injected=%d", guest_path,
-           s.ident[0] ? s.ident : "(none)", s.ents_len, s.der_len, augmented ? 1 : 0);
+      char ck[128], grp[128];
+      extract_ent_from_blob(s.ents, s.ents_len,
+                            "com.apple.developer.icloud-container-identifiers", ck, sizeof ck);
+      extract_ent_from_blob(s.ents, s.ents_len, "com.apple.security.application-groups", grp,
+                            sizeof grp);
+      logf("ikernel: csops: app %s ident=%s ents=%u der=%u cloudkit_injected=%d ck=%s grp=%s",
+           guest_path, s.ident[0] ? s.ident : "(none)", s.ents_len, s.der_len,
+           augmented ? 1 : 0, ck[0] ? ck : "(none)", grp[0] ? grp : "(none)");
     }
   }
   return &s;
@@ -168,32 +205,7 @@ bool entitlement(const char* guest_path, const char* key, char* out, size_t cap)
   const bool self = proc::image_of(proc::self_pid(), own, sizeof own, &img) && strcmp(own, guest_path) == 0;
   std::lock_guard<std::mutex> lock(g_sig_mu);
   const Sig* s = sig_of(guest_path, self ? &img : nullptr);
-  if (!s->ents || s->ents_len <= 8) return false;
-  char want[200];
-  int n = snprintf(want, sizeof want, "<key>%s</key>", key);
-  const char* p = static_cast<const char*>(memmem(s->ents + 8, s->ents_len - 8, want, static_cast<size_t>(n)));
-  if (!p) return false;
-  const char* end = reinterpret_cast<const char*>(s->ents) + s->ents_len;
-  p += n;
-  auto skip = [&](const char* tag) {
-    while (p < end && (*p == ' ' || *p == '\n' || *p == '\t' || *p == '\r')) ++p;
-    size_t len = strlen(tag);
-    if (static_cast<size_t>(end - p) < len || memcmp(p, tag, len)) return false;
-    p += len;
-    return true;
-  };
-  if (skip("<false/>")) return false;
-  skip("<array>");
-  if (skip("<string>")) {
-    const char* e = static_cast<const char*>(memmem(p, static_cast<size_t>(end - p), "</string>", 9));
-    size_t len = e ? static_cast<size_t>(e - p) : 0;
-    if (len >= cap) len = cap - 1;
-    memcpy(out, p, len);
-    out[len] = 0;
-  } else {
-    snprintf(out, cap, "true");
-  }
-  return true;
+  return extract_ent_from_blob(s->ents, s->ents_len, key, out, cap);
 }
 
 // csops(pid, ops, useraddr, usersize) / csops_audittoken(..., token)
