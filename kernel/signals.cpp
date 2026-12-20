@@ -1133,12 +1133,68 @@ bool probe_hit(ucontext_t* uc) {
   return false;
 }
 
+void log_addr_image(const char* label, uint64_t addr) {
+  int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return;
+  char buf[2048];
+  char line[512];
+  size_t line_len = 0;
+  bool found = false;
+  for (;;) {
+    ssize_t n = read(fd, buf, sizeof buf);
+    if (n <= 0) break;
+    for (ssize_t i = 0; i < n; ++i) {
+      if (buf[i] == '\n') {
+        line[line_len] = '\0';
+        uint64_t start = 0, end = 0, off = 0;
+        int path_off = 0;
+        if (sscanf(line, "%llx-%llx %*15s %llx %*s %*s %n",
+                   reinterpret_cast<unsigned long long*>(&start),
+                   reinterpret_cast<unsigned long long*>(&end),
+                   reinterpret_cast<unsigned long long*>(&off), &path_off) >= 3 &&
+            addr >= start && addr < end) {
+          const char* path = path_off > 0 ? line + path_off : "";
+          while (*path == ' ' || *path == '\t') ++path;
+          if (*path) {
+            logf("  image %s: %s +0x%llx", label, path,
+                 static_cast<unsigned long long>((addr - start) + off));
+          }
+          found = true;
+          break;
+        }
+        line_len = 0;
+      } else if (line_len + 1 < sizeof line) {
+        line[line_len++] = buf[i];
+      }
+    }
+    if (found) break;
+  }
+  close(fd);
+}
+
+void log_reg_string(const char* name, uint64_t addr) {
+  if (!vm::range_in_guest(addr, 8)) return;
+  char text[256];
+  read_guest_string(addr, text, sizeof text);
+  size_t len = 0;
+  while (text[len]) {
+    unsigned char ch = static_cast<unsigned char>(text[len]);
+    if (ch < 0x20 || ch > 0x7e) return;
+    ++len;
+  }
+  if (len >= 6) logf("  %s str: %s", name, text);
+}
+
 void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
   auto& m = uc->uc_mcontext;
   if (sig == SIGTRAP || sig == SIGSEGV) kevent::dump_recent();
   logf("ikernel: guest %s (%s pid %d): signal %d code %d pc %#llx lr %#llx sp %#llx fault %#llx", why,
        g_exe_path, proc::self_pid(), sig, si->si_code, (unsigned long long)m.pc, (unsigned long long)m.regs[30],
        (unsigned long long)m.sp, (unsigned long long)reinterpret_cast<uint64_t>(si->si_addr));
+  log_addr_image("pc", m.pc);
+  log_addr_image("lr", m.regs[30]);
+  log_reg_string("x0", m.regs[0]);
+  log_reg_string("x1", m.regs[1]);
   for (int i = 0; i < 30; i += 4)
     logf("  x%-2d %016llx x%-2d %016llx x%-2d %016llx x%-2d %016llx", i,
          (unsigned long long)m.regs[i], i + 1, (unsigned long long)m.regs[i + 1], i + 2,

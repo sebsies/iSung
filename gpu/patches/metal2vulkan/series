@@ -47,3 +47,4 @@ Runtime-keep-in-pass-barriers-after-unflagged-draws-.patch
 Lower-threadgroup-global-addresses-on-phi-edges.patch
 Android-keep-idle-GPU-memory-allocations-warm-longer.patch
 Android-allow-dynamically-verified-non-coherent-host.patch
+Runtime-disable-narrowed-renderArea-on-Qualcomm-Adre.patch
