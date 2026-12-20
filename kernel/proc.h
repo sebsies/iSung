@@ -10,6 +10,8 @@
 
 #include "trap.h"
 
+extern "C" int32_t g_fast_self_pid;
+
 namespace idroid::proc {
 
 // Sets up the process table with the first process (pid 1, task 0).

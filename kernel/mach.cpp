@@ -115,7 +115,10 @@ uint64_t mach_msg2(Ctx& c, const uint64_t* a) {
 
 uint64_t mach(Ctx& c, int n, const uint64_t* a) {
   switch (n) {
-    case M_task_self_trap: return ipc::kTaskName;
+    case M_task_self_trap:
+      static_assert(ipc::kTaskName == 0x103 && ipc::kHostName == 0x203,
+                    "entry.S fast-svc hardcodes kTaskName/kHostName");
+      return ipc::kTaskName;
     case M_host_self_trap: return ipc::kHostName;
     case M_thread_self_trap: {
       ThreadHost* th = c.th;

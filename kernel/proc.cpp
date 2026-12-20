@@ -139,6 +139,8 @@ struct Table {
   Proc procs[kMaxProcs];  // a slot stays taken until the process is reaped
 };
 
+extern "C" __attribute__((visibility("hidden"))) int32_t g_fast_self_pid = 0;
+
 Table* g;
 int g_self = 0;  // slot (== task) of this process
 
@@ -349,6 +351,7 @@ void init_first(int32_t pid) {
   p.coalition_id[1] = 2;
   p.start_abstime = commpage::absolute_time();
   g_self = 0;
+  g_fast_self_pid = pid;
 }
 
 int32_t self_pid() { return self().pid; }
@@ -1112,6 +1115,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   // Child (or exec in place).
   if (!setexec) {
     g_self = pslot;
+    g_fast_self_pid = pid;
     {
       shm::Hold h(g->lock);
       g->procs[pslot].host_pid = getpid();
@@ -1271,6 +1275,7 @@ trap::Sys fork() {
     return trap::Sys::ok(static_cast<uint64_t>(pid), 0);
   }
   g_self = pslot;
+  g_fast_self_pid = pid;
   {
     shm::Hold h(g->lock);
     g->procs[pslot].host_pid = getpid();

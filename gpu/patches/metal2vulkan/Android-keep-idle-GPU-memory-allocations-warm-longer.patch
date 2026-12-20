@@ -6,49 +6,59 @@ Subject: [PATCH] Android: keep idle GPU memory allocations warm longer to
 
 Signed-off-by: sebs_ <171742716+sebsies@users.noreply.github.com>
 ---
- crates/metal2vulkan-runtime/src/memory.rs | 12 ++++++++++++
- 1 file changed, 12 insertions(+)
+ crates/metal2vulkan-runtime/src/memory.rs | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
 
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index 0dcc0763f0b5f5883a7fb4fb913bb34a9571fcbb..05d4955ba93d5e910b4dfa7eb1d40febf242fc55 100644
+index 0dcc0763f0b5f5883a7fb4fb913bb34a9571fcbb..3bb47689f04aeeff6407ce519f0ac0042c2bfc6e 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
-@@ -66,6 +66,9 @@ const BASE_ALIGN: u64 = 2 << 20;
+@@ -39,6 +39,9 @@ use std::time::{Duration, Instant};
+ /// 4.1 ms at the median and up to 19 ms, and 256 MiB for 93 ms at the median and up to 242 ms. So
+ /// allocations are short, and a take longer than one pays its own length
+ /// once: the allocation it makes, a long allocation, serves later takes of that length.
++#[cfg(target_os = "android")]
++pub(crate) const ALLOCATION_LEN: u64 = 32 << 20;
++#[cfg(not(target_os = "android"))]
+ pub(crate) const ALLOCATION_LEN: u64 = 16 << 20;
+ 
+ /// A block's length, and its first byte's offset in its allocation, are multiples of this, or of
+@@ -66,6 +69,9 @@ const BASE_ALIGN: u64 = 2 << 20;
  /// reserve ([`State::whole`]) is not freed while the device is in use. A driver may hold a
  /// submission made during a free for the rest of it:
  /// [`Metrics::submissions_during_frees`](crate::Metrics::submissions_during_frees) counts them.
 +#[cfg(target_os = "android")]
-+pub(crate) const IDLE_AGE_NANOS: u64 = 2_000_000_000;
++pub(crate) const IDLE_AGE_NANOS: u64 = 4_000_000_000;
 +#[cfg(not(target_os = "android"))]
  pub(crate) const IDLE_AGE_NANOS: u64 = 250_000_000;
  
  /// The idle events: what the device keeps idle is passed over, and due, once this many of the
-@@ -82,6 +85,9 @@ pub(crate) const IDLE_AGE_NANOS: u64 = 250_000_000;
+@@ -82,6 +88,9 @@ pub(crate) const IDLE_AGE_NANOS: u64 = 250_000_000;
  /// length about two frames after it gave the length back. Both bounds must pass, so every free of
  /// this rule is one that the idle age alone also makes: a device fast enough to run more than
  /// these events within the idle age frees nothing sooner than the idle age frees it.
 +#[cfg(target_os = "android")]
-+pub(crate) const IDLE_EVENTS: u64 = 4096;
++pub(crate) const IDLE_EVENTS: u64 = 8192;
 +#[cfg(not(target_os = "android"))]
  pub(crate) const IDLE_EVENTS: u64 = 1024;
  
  /// The quiet time, in nanoseconds of [`host_time`](crate::host_time): a second. Once the device
-@@ -99,6 +105,9 @@ pub(crate) const IDLE_EVENTS: u64 = 1024;
+@@ -99,6 +108,9 @@ pub(crate) const IDLE_EVENTS: u64 = 1024;
  /// one with no block held, make their memory on their own thread. A further staging region goes
  /// once no span of it has been live for this long, whether or not the device is in use
  /// ([`crate::submit::Work::idle_region`]).
 +#[cfg(target_os = "android")]
-+pub(crate) const QUIET_NANOS: u64 = 5_000_000_000;
++pub(crate) const QUIET_NANOS: u64 = 8_000_000_000;
 +#[cfg(not(target_os = "android"))]
  pub(crate) const QUIET_NANOS: u64 = 1_000_000_000;
  
  /// The long bound: the bytes a class's idle long allocations, each made for a take longer than
-@@ -107,6 +116,9 @@ pub(crate) const QUIET_NANOS: u64 = 1_000_000_000;
+@@ -107,6 +119,9 @@ pub(crate) const QUIET_NANOS: u64 = 1_000_000_000;
  /// retired ([`Cause::OverBound`]), one a pass; the newest goes only as the rule frees any, so a
  /// program that takes one long length again each frame keeps it whatever its length. 256 MiB,
  /// sixteen units.
 +#[cfg(target_os = "android")]
-+pub(crate) const IDLE_LONG_BYTES: u64 = 384 << 20;
++pub(crate) const IDLE_LONG_BYTES: u64 = 512 << 20;
 +#[cfg(not(target_os = "android"))]
  pub(crate) const IDLE_LONG_BYTES: u64 = 256 << 20;
  

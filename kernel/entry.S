@@ -82,22 +82,33 @@ idroid_enter_guest_regs:
     .globl idroid_fast_svc_entry
     .type idroid_fast_svc_entry, %function
 idroid_fast_svc_entry:
-    // Zero-context-save fast path for mach_absolute_time (-3) and mach_continuous_time (-4).
-    // Preserves NZCV, TPIDR_EL0, SP, Q0..Q31, and all GPRs except x0 (result) and x17
-    // (trampoline scratch).
+    // Zero-context-save fast paths for hot leaf traps:
+    //   mach_absolute_time (-3), mach_continuous_time (-4)
+    //   task_self_trap (-28), host_self_trap (-29)
+    //   getpid (20), issetugid (327)
+    // All bailout checks run before clobbering x0, x1, or NZCV so .Lfast_svc_slow sees
+    // intact guest state.
     ldr  w16, [x17, #TH_TMP16]
     add  w15, w16, #3
-    cbz  w15, .Lfast_time
+    cbz  w15, .Lfast_leaf_guard
     add  w15, w16, #4
-    cbz  w15, .Lfast_time
+    cbz  w15, .Lfast_leaf_guard
+    add  w15, w16, #28
+    cbz  w15, .Lfast_leaf_guard
+    add  w15, w16, #29
+    cbz  w15, .Lfast_leaf_guard
+    sub  w15, w16, #20
+    cbz  w15, .Lfast_leaf_guard
+    sub  w15, w16, #327
+    cbz  w15, .Lfast_leaf_guard
     b    .Lfast_svc_slow
 
-.Lfast_time:
-    // Bail to the slow path (preserving guest x0 and NZCV) if thread suspend, child
-    // auto-reap, or any unmasked guest signal is pending, so tight clock loops cannot
-    // defer signal delivery or suspend. Auto-reap is checked as call_leave() does: with
-    // SIGCHLD ignored, a later child exit only sets the process's child_exited flag, so
-    // the slow path must run whenever auto-reaping is on.
+.Lfast_leaf_guard:
+    // Bail to the slow path (preserving guest x0, x1, and NZCV) if thread suspend, child
+    // auto-reap, or any unmasked guest signal is pending, so tight loops cannot defer
+    // signal delivery or suspend. Auto-reap is checked as call_leave() does: with SIGCHLD
+    // ignored, a later child exit only sets the process's child_exited flag, so the slow
+    // path must run whenever auto-reaping is on.
     ldr  w15, [x17, #TH_SUSPEND]
     cbnz w15, .Lfast_svc_slow
     adrp x15, g_need_reap_children
@@ -110,11 +121,23 @@ idroid_fast_svc_entry:
     adrp x16, g_pending_guest_sigs
     ldr  w16, [x16, :lo12:g_pending_guest_sigs]
     orr  w15, w15, w16
-    cbz  w15, .Lfast_time_no_sig
+    cbz  w15, .Lfast_leaf_dispatch
     ldr  w16, [x17, #TH_SIGMASK]
     bic  w15, w15, w16
     cbnz w15, .Lfast_svc_slow
-.Lfast_time_no_sig:
+
+.Lfast_leaf_dispatch:
+    ldr  w16, [x17, #TH_TMP16]
+    add  w15, w16, #28
+    cbz  w15, .Lfast_task_self
+    add  w15, w16, #29
+    cbz  w15, .Lfast_host_self
+    sub  w15, w16, #20
+    cbz  w15, .Lfast_getpid
+    sub  w15, w16, #327
+    cbz  w15, .Lfast_issetugid
+
+    // mach_absolute_time (-3) / mach_continuous_time (-4)
     adrp x15, g_fast_time_mode
     ldr  w15, [x15, :lo12:g_fast_time_mode]
     cbz  w15, .Lfast_svc_slow
@@ -130,6 +153,33 @@ idroid_fast_svc_entry:
     movz x15, #0x3600
     movk x15, #0x016e, lsl #16
     add  x0, x0, x15
+    b    .Lfast_leaf_ret
+
+.Lfast_task_self:
+    movz x0, #0x103                     // ipc::kTaskName
+    b    .Lfast_leaf_ret
+
+.Lfast_host_self:
+    movz x0, #0x203                     // ipc::kHostName
+    b    .Lfast_leaf_ret
+
+.Lfast_getpid:
+    adrp x15, g_fast_self_pid
+    ldr  w15, [x15, :lo12:g_fast_self_pid]
+    cbz  w15, .Lfast_svc_slow
+    tbnz w15, #31, .Lfast_svc_slow
+    mov  w0, w15                        // zero-extends 32-bit positive pid into x0
+    mov  x1, #0
+    b    .Lfast_bsd_ok
+
+.Lfast_issetugid:
+    mov  x0, #0
+    mov  x1, #0
+.Lfast_bsd_ok:
+    mrs  x15, nzcv
+    bic  x15, x15, #(1 << 29)           // clear Darwin carry flag (success)
+    msr  nzcv, x15
+.Lfast_leaf_ret:
     ldr  x15, [x17, #TH_TMP15]
     ldr  x16, [x17, #TH_TMP16]
     ldr  x17, [x17, #TH_FAST_MC + MC_PC]
