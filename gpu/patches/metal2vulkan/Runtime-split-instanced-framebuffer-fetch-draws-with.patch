@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sebs_ <171742716+sebsies@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 20:30:24 +0000
+Subject: [PATCH] Runtime: split instanced framebuffer-fetch draws without
+ raster order
+
+Signed-off-by: sebs_ <171742716+sebsies@users.noreply.github.com>
+---
+ .../src/render_encoder.rs                     | 39 +++++++++++++++++--
+ 1 file changed, 35 insertions(+), 4 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 753f67ea4993143e34038b0e8c5198dc04f37b1a..334f33dd47b757743f7aef307a0591a370f0a16a 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -4414,19 +4414,50 @@ impl RenderCommandEncoder {
+         };
+         let compiled = &state.inner.compiled;
+         let draws = &compiled.draws;
+-        let separate_fetch_triangles = self.own_inputs()
++        let separate_fetch_base = self.own_inputs()
+             && !self.core.raster_order
+             && self.pass.samples == vk::SampleCountFlags::TYPE_1
+             && !self.results.open()
+-            && topology == vk::PrimitiveTopology::TRIANGLE_LIST
+-            && !restart
+-            && instances.is_some_and(|[count, _]| count == 1)
+             && !draws.in_place_colors.is_empty()
+             && draws.planes_fetched.is_empty()
+             && !draws.patches
+             && !draws.reads_primitive_id
+             && !draws.writes_memory
+             && draws.stencil_bit.is_none();
++        if separate_fetch_base && !draws.reads_draw_bases {
++            if let Some([count, base]) = instances {
++                if count > 1
++                    && base.checked_add(count).is_some()
++                    && matches!(call, Call::Direct { .. } | Call::Indexed { .. })
++                {
++                    let splits_each = topology == vk::PrimitiveTopology::TRIANGLE_LIST
++                        && !restart
++                        && match call {
++                            Call::Direct { vertex_count, .. } => {
++                                vertex_count > 3 && vertex_count.is_multiple_of(3)
++                            }
++                            Call::Indexed { index_count, .. } => {
++                                index_count > 3 && index_count.is_multiple_of(3)
++                            }
++                            _ => false,
++                        };
++                    if splits_each {
++                        self.fetch_split_tail = fetch_split_tail;
++                    } else {
++                        self.order_fetch_split(fetch_split_tail)?;
++                    }
++                    for offset in 0..count {
++                        self.draw((topology, restart), call, Some([1, base + offset]))?;
++                        self.fetch_split_tail = true;
++                    }
++                    return Ok(());
++                }
++            }
++        }
++        let separate_fetch_triangles = separate_fetch_base
++            && topology == vk::PrimitiveTopology::TRIANGLE_LIST
++            && !restart
++            && instances.is_some_and(|[count, _]| count == 1);
+         if separate_fetch_triangles {
+             match call {
+                 Call::Direct {
