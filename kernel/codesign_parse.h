@@ -347,14 +347,244 @@ inline bool xml_replace_empty_string(std::string* xml, const char* key, const ch
   return false;
 }
 
+inline void append_utf8(std::string* out, uint32_t cp) {
+  if (cp <= 0x7Fu) {
+    out->push_back(static_cast<char>(cp));
+  } else if (cp <= 0x7FFu) {
+    out->push_back(static_cast<char>(0xC0u | (cp >> 6)));
+    out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+  } else if (cp <= 0xFFFFu) {
+    out->push_back(static_cast<char>(0xE0u | (cp >> 12)));
+    out->push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+    out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+  } else if (cp <= 0x10FFFFu) {
+    out->push_back(static_cast<char>(0xF0u | (cp >> 18)));
+    out->push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+    out->push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+    out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+  }
+}
+
+inline bool xml_unescape_text(const std::string& raw, std::string* out) {
+  out->clear();
+  out->reserve(raw.size());
+  for (size_t i = 0; i < raw.size(); ++i) {
+    if (raw[i] != '&') {
+      out->push_back(raw[i]);
+      continue;
+    }
+    const size_t semi = raw.find(';', i + 1);
+    if (semi == std::string::npos || semi - i > 12) return false;
+    const std::string ent = raw.substr(i + 1, semi - (i + 1));
+    if (ent == "amp") out->push_back('&');
+    else if (ent == "lt") out->push_back('<');
+    else if (ent == "gt") out->push_back('>');
+    else if (ent == "quot") out->push_back('"');
+    else if (ent == "apos") out->push_back('\'');
+    else if (ent.size() >= 2 && ent[0] == '#') {
+      char* end = nullptr;
+      const bool hex = ent.size() >= 3 && (ent[1] == 'x' || ent[1] == 'X');
+      const unsigned long cp = strtoul(ent.c_str() + (hex ? 2 : 1), &end, hex ? 16 : 10);
+      if (!end || *end != '\0' || cp == 0 || cp > 0x10FFFFu) return false;
+      append_utf8(out, static_cast<uint32_t>(cp));
+    } else {
+      return false;
+    }
+    i = semi;
+  }
+  return true;
+}
+
+inline void skip_xml_ws_and_comments(const std::string& xml, size_t* pos) {
+  while (*pos < xml.size()) {
+    *pos = skip_xml_ws(xml, *pos);
+    if (xml.compare(*pos, 4, "<!--") == 0) {
+      const size_t end = xml.find("-->", *pos + 4);
+      if (end == std::string::npos) {
+        *pos = xml.size();
+        return;
+      }
+      *pos = end + 3;
+      continue;
+    }
+    break;
+  }
+}
+
+inline bool xml_read_tag_text(const std::string& xml, size_t* pos, const char* close_tag,
+                              std::string* out) {
+  const size_t end = xml.find(close_tag, *pos);
+  if (end == std::string::npos) return false;
+  if (!xml_unescape_text(xml.substr(*pos, end - *pos), out)) return false;
+  *pos = end + strlen(close_tag);
+  return true;
+}
+
+inline std::vector<uint8_t> der_int(int64_t val) {
+  uint64_t u = static_cast<uint64_t>(val);
+  uint8_t buf[8];
+  for (int i = 7; i >= 0; --i) {
+    buf[i] = static_cast<uint8_t>(u & 0xFFu);
+    u >>= 8;
+  }
+  size_t start = 0;
+  while (start < 7) {
+    const bool pos_pad = (buf[start] == 0x00u) && ((buf[start + 1] & 0x80u) == 0);
+    const bool neg_pad = (buf[start] == 0xFFu) && ((buf[start + 1] & 0x80u) != 0);
+    if (!pos_pad && !neg_pad) break;
+    ++start;
+  }
+  return der_wrap(0x02u, buf + start, 8 - start);
+}
+
+inline bool xml_parse_plist_val(const std::string& xml, size_t* pos, unsigned depth,
+                                std::vector<uint8_t>* out_tlv) {
+  if (depth > 16) return false;
+  skip_xml_ws_and_comments(xml, pos);
+  if (*pos >= xml.size() || xml[*pos] != '<') return false;
+
+  if (xml.compare(*pos, 9, "<string/>") == 0) {
+    *pos += 9;
+    *out_tlv = der_wrap(0x0Cu, nullptr, 0);
+    return true;
+  }
+  if (xml.compare(*pos, 8, "<string>") == 0) {
+    *pos += 8;
+    std::string text;
+    if (!xml_read_tag_text(xml, pos, "</string>", &text)) return false;
+    *out_tlv = der_wrap(0x0Cu, reinterpret_cast<const uint8_t*>(text.data()), text.size());
+    return true;
+  }
+  if (xml.compare(*pos, 7, "<true/>") == 0) {
+    *pos += 7;
+    *out_tlv = {0x01u, 0x01u, 0xFFu};
+    return true;
+  }
+  if (xml.compare(*pos, 8, "<false/>") == 0) {
+    *pos += 8;
+    *out_tlv = {0x01u, 0x01u, 0x00u};
+    return true;
+  }
+  if (xml.compare(*pos, 9, "<integer>") == 0) {
+    *pos += 9;
+    std::string text;
+    if (!xml_read_tag_text(xml, pos, "</integer>", &text)) return false;
+    char* end = nullptr;
+    const long long v = strtoll(text.c_str(), &end, 10);
+    if (!end || end == text.c_str()) return false;
+    while (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r') ++end;
+    if (*end != '\0') return false;
+    *out_tlv = der_int(static_cast<int64_t>(v));
+    return true;
+  }
+  if (xml.compare(*pos, 8, "<array/>") == 0) {
+    *pos += 8;
+    *out_tlv = der_wrap(0x30u, nullptr, 0);
+    return true;
+  }
+  if (xml.compare(*pos, 7, "<array>") == 0) {
+    *pos += 7;
+    std::vector<uint8_t> body;
+    for (;;) {
+      skip_xml_ws_and_comments(xml, pos);
+      if (xml.compare(*pos, 8, "</array>") == 0) {
+        *pos += 8;
+        *out_tlv = der_wrap(0x30u, body.data(), body.size());
+        return true;
+      }
+      std::vector<uint8_t> elem;
+      if (!xml_parse_plist_val(xml, pos, depth + 1, &elem)) return false;
+      body.insert(body.end(), elem.begin(), elem.end());
+    }
+  }
+  if (xml.compare(*pos, 7, "<dict/>") == 0) {
+    *pos += 7;
+    *out_tlv = der_wrap(0xB0u, nullptr, 0);
+    return true;
+  }
+  if (xml.compare(*pos, 6, "<dict>") == 0) {
+    *pos += 6;
+    struct DictEntry {
+      std::string key;
+      std::vector<uint8_t> val;
+    };
+    std::vector<DictEntry> entries;
+    for (;;) {
+      skip_xml_ws_and_comments(xml, pos);
+      if (xml.compare(*pos, 7, "</dict>") == 0) {
+        *pos += 7;
+        std::sort(entries.begin(), entries.end(),
+                  [](const DictEntry& a, const DictEntry& b) { return a.key < b.key; });
+        std::vector<uint8_t> body;
+        for (const auto& e : entries) {
+          auto k = der_wrap(0x0Cu, reinterpret_cast<const uint8_t*>(e.key.data()), e.key.size());
+          std::vector<uint8_t> pair;
+          pair.reserve(k.size() + e.val.size());
+          pair.insert(pair.end(), k.begin(), k.end());
+          pair.insert(pair.end(), e.val.begin(), e.val.end());
+          auto ent = der_wrap(0x30u, pair.data(), pair.size());
+          body.insert(body.end(), ent.begin(), ent.end());
+        }
+        *out_tlv = der_wrap(0xB0u, body.data(), body.size());
+        return true;
+      }
+      if (xml.compare(*pos, 5, "<key>") != 0) return false;
+      *pos += 5;
+      std::string key;
+      if (!xml_read_tag_text(xml, pos, "</key>", &key)) return false;
+      std::vector<uint8_t> val;
+      if (!xml_parse_plist_val(xml, pos, depth + 1, &val)) return false;
+      entries.push_back({std::move(key), std::move(val)});
+    }
+  }
+  return false;
+}
+
+inline bool xml_plist_to_der_blob(const std::string& xml, std::vector<uint8_t>* out_blob) {
+  size_t pos = 0;
+  for (;;) {
+    skip_xml_ws_and_comments(xml, &pos);
+    if (xml.compare(pos, 2, "<?") == 0) {
+      const size_t end = xml.find("?>", pos + 2);
+      if (end == std::string::npos) return false;
+      pos = end + 2;
+      continue;
+    }
+    if (xml.compare(pos, 9, "<!DOCTYPE") == 0) {
+      const size_t end = xml.find('>', pos + 9);
+      if (end == std::string::npos) return false;
+      pos = end + 1;
+      continue;
+    }
+    if (xml.compare(pos, 6, "<plist") == 0) {
+      const size_t end = xml.find('>', pos + 6);
+      if (end == std::string::npos) return false;
+      pos = end + 1;
+      continue;
+    }
+    break;
+  }
+  std::vector<uint8_t> dict_tlv;
+  if (!xml_parse_plist_val(xml, &pos, 0, &dict_tlv) || dict_tlv.empty() || dict_tlv[0] != 0xB0u)
+    return false;
+  std::vector<uint8_t> app_payload = {0x02u, 0x01u, 0x01u};
+  app_payload.insert(app_payload.end(), dict_tlv.begin(), dict_tlv.end());
+  auto app_tlv = der_wrap(0x70u, app_payload.data(), app_payload.size());
+  out_blob->assign(8 + app_tlv.size(), 0);
+  put_be32(out_blob->data(), 0xfade7172u);
+  put_be32(out_blob->data() + 4, static_cast<uint32_t>(out_blob->size()));
+  memcpy(out_blob->data() + 8, app_tlv.data(), app_tlv.size());
+  return true;
+}
+
 }  // namespace detail
 
-// Sideloaded / decrypted IPAs often omit CloudKit entitlements (or carry empty arrays),
-// causing apps and Apple Arcade games that call [CKContainer defaultContainer] to abort with:
-//   CKException: 'containerIdentifier can not be nil'
+// Sideloaded / decrypted IPAs often omit CloudKit or app-group entitlements (or carry empty
+// arrays), causing apps and Apple Arcade games to abort on launch.
 // For third-party apps under /containers/Bundle/Application/, ensure both XML (0xfade7171) and
-// DER (0xfade7172) entitlement blobs carry non-empty iCloud.<ident> / CloudKit / Production
-// entries when absent or empty, preserving all other existing entitlements untouched.
+// DER (0xfade7172) entitlement blobs carry non-empty iCloud.<ident> / CloudKit / Production and
+// group.<ident> entries when absent or empty, and synthesize a complete DER blob from the full
+// XML entitlements when an app binary carries XML only (so iOS 27 SecTask/cloudd sees every key).
 inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* s) {
   if (!guest_path || !s || !s->ident[0]) return false;
   static constexpr const char* kPrivPrefix = "/private/var/containers/Bundle/Application/";
@@ -366,10 +596,13 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
   static constexpr const char* kEnvKey = "com.apple.developer.icloud-container-environment";
   static constexpr const char* kContainersKey = "com.apple.developer.icloud-container-identifiers";
   static constexpr const char* kServicesKey = "com.apple.developer.icloud-services";
+  static constexpr const char* kGroupsKey = "com.apple.security.application-groups";
   const std::string container = std::string("iCloud.") + s->ident;
+  const std::string app_group = std::string("group.") + s->ident;
   bool changed = false;
 
   // 1. XML entitlements blob (0xfade7171).
+  std::string full_xml;
   {
     std::string xml;
     if (s->ents && s->ents_len > 8 && be32(s->ents) == 0xfade7171u) {
@@ -380,13 +613,17 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
         xml.find(std::string("<key>") + kContainersKey + "</key>") != std::string::npos;
     const bool has_services =
         xml.find(std::string("<key>") + kServicesKey + "</key>") != std::string::npos;
+    const bool has_groups =
+        xml.find(std::string("<key>") + kGroupsKey + "</key>") != std::string::npos;
     bool xml_changed = false;
     if (has_env) xml_changed |= detail::xml_replace_empty_string(&xml, kEnvKey, "Production");
     if (has_containers)
       xml_changed |= detail::xml_replace_empty_array(&xml, kContainersKey, container);
     if (has_services)
       xml_changed |= detail::xml_replace_empty_array(&xml, kServicesKey, "CloudKit");
-    if (!has_env || !has_containers || !has_services) {
+    if (has_groups)
+      xml_changed |= detail::xml_replace_empty_array(&xml, kGroupsKey, app_group);
+    if (!has_env || !has_containers || !has_services || !has_groups) {
       std::string insert;
       if (!has_env) {
         insert += "\t<key>";
@@ -405,6 +642,13 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
         insert += kServicesKey;
         insert += "</key>\n\t<array>\n\t\t<string>CloudKit</string>\n\t</array>\n";
       }
+      if (!has_groups) {
+        insert += "\t<key>";
+        insert += kGroupsKey;
+        insert += "</key>\n\t<array>\n\t\t<string>";
+        insert += detail::xml_escape(app_group);
+        insert += "</string>\n\t</array>\n";
+      }
       size_t pos = xml.rfind("</dict>");
       if (pos != std::string::npos) {
         xml.insert(pos, insert);
@@ -417,6 +661,7 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
       }
       xml_changed = true;
     }
+    full_xml = xml;
     if (xml_changed) {
       std::vector<uint8_t> blob(8 + xml.size());
       detail::put_be32(blob.data(), 0xfade7171u);
@@ -427,9 +672,7 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
     }
   }
 
-  // 2. DER entitlements blob (0xfade7172): only augment when the binary already carries a DER
-  // blob. For XML-only binaries (s->der == nullptr), leave s->der null so SecTask reads the full
-  // augmented XML entitlements instead of a partial DER missing application-identifier/etc.
+  // 2. DER entitlements blob (0xfade7172).
   if (s->der && s->der_len > 8 && be32(s->der) == 0xfade7172u) {
     struct Entry {
       std::string key;
@@ -439,6 +682,7 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
     bool has_env = false;
     bool has_containers = false;
     bool has_services = false;
+    bool has_groups = false;
     bool der_ok = true;
 
     const uint8_t* p = s->der + 8;
@@ -473,7 +717,8 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
           }
           std::string key(reinterpret_cast<const char*>(kval), klen);
           bool skip_empty = false;
-          if (key == kEnvKey || key == kContainersKey || key == kServicesKey) {
+          if (key == kEnvKey || key == kContainersKey || key == kServicesKey ||
+              key == kGroupsKey) {
             uint8_t vtag = 0;
             const uint8_t *vval = nullptr, *vnext = nullptr;
             size_t vlen = 0;
@@ -484,9 +729,12 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
             } else if (key == kContainersKey) {
               if (v_ok && vtag == 0x30u && vlen == 0) skip_empty = true;
               else has_containers = true;
-            } else {
+            } else if (key == kServicesKey) {
               if (v_ok && vtag == 0x30u && vlen == 0) skip_empty = true;
               else has_services = true;
+            } else {
+              if (v_ok && vtag == 0x30u && vlen == 0) skip_empty = true;
+              else has_groups = true;
             }
           }
           if (!skip_empty) entries.push_back({std::move(key), std::vector<uint8_t>(ep, enext)});
@@ -499,7 +747,7 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
       der_ok = false;
     }
 
-    if (der_ok && (!has_env || !has_containers || !has_services)) {
+    if (der_ok && (!has_env || !has_containers || !has_services || !has_groups)) {
       if (!has_env) {
         entries.push_back({kEnvKey, detail::der_string_entry(kEnvKey, "Production")});
       }
@@ -509,6 +757,9 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
       }
       if (!has_services) {
         entries.push_back({kServicesKey, detail::der_string_array_entry(kServicesKey, "CloudKit")});
+      }
+      if (!has_groups) {
+        entries.push_back({kGroupsKey, detail::der_string_array_entry(kGroupsKey, app_group)});
       }
       std::sort(entries.begin(), entries.end(),
                 [](const Entry& a, const Entry& b) { return a.key < b.key; });
@@ -523,6 +774,14 @@ inline bool ensure_app_cloudkit_entitlements(const char* guest_path, ParsedSig* 
       detail::put_be32(blob.data() + 4, static_cast<uint32_t>(blob.size()));
       memcpy(blob.data() + 8, app_tlv.data(), app_tlv.size());
       replace_blob(&s->der, &s->der_len, blob.data(), static_cast<uint32_t>(blob.size()));
+      changed = true;
+    }
+  } else if (!s->der && !full_xml.empty()) {
+    // XML-only binary: synthesize a complete DER blob containing every XML entitlement key so
+    // iOS 27 SecTaskCopyValueForEntitlement / cloudd see all original and injected entries.
+    std::vector<uint8_t> der_blob;
+    if (detail::xml_plist_to_der_blob(full_xml, &der_blob)) {
+      replace_blob(&s->der, &s->der_len, der_blob.data(), static_cast<uint32_t>(der_blob.size()));
       changed = true;
     }
   }

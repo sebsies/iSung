@@ -353,16 +353,50 @@ int main() {
         ep = enext;
       }
     }
-    check(der_valid && der_keys.size() == 5 &&
+    check(der_valid && der_keys.size() == 6 &&
               der_keys[0] == "application-identifier" &&
               der_keys[1] == "com.apple.developer.icloud-container-environment" &&
               der_keys[2] == "com.apple.developer.icloud-container-identifiers" &&
               der_keys[3] == "com.apple.developer.icloud-services" &&
-              der_keys[4] == "keychain-access-groups",
-          "DER entitlements contain sorted keys including CloudKit entries");
+              der_keys[4] == "com.apple.security.application-groups" &&
+              der_keys[5] == "keychain-access-groups",
+          "DER entitlements contain sorted keys including CloudKit and app-group entries");
     cp::free_parsed_sig(&sig);
 
-    // XML-only binary (no DER slot) must NOT fabricate a partial DER that shadows XML entitlements.
+    auto collect_der_keys = [](const uint8_t* der, uint32_t der_len,
+                               std::vector<std::string>* out) -> bool {
+      out->clear();
+      if (!der || der_len <= 8 || cp::be32(der) != 0xfade7172u ||
+          cp::be32(der + 4) != der_len)
+        return false;
+      uint8_t atag = 0, vtag = 0, dtag = 0;
+      const uint8_t *aval = nullptr, *anext = nullptr, *vval = nullptr, *vnext = nullptr,
+                    *dval = nullptr, *dnext = nullptr;
+      size_t alen = 0, vlen = 0, dlen = 0;
+      if (!cp::detail::der_read_tlv(der + 8, der + der_len, &atag, &aval, &alen, &anext) ||
+          atag != 0x70u ||
+          !cp::detail::der_read_tlv(aval, aval + alen, &vtag, &vval, &vlen, &vnext) ||
+          vtag != 0x02u ||
+          !cp::detail::der_read_tlv(vnext, aval + alen, &dtag, &dval, &dlen, &dnext) ||
+          dtag != 0xB0u)
+        return false;
+      const uint8_t* ep = dval;
+      const uint8_t* eend = dval + dlen;
+      while (ep < eend) {
+        uint8_t etag = 0, ktag = 0;
+        const uint8_t *eval = nullptr, *enext = nullptr, *kval = nullptr, *knext = nullptr;
+        size_t elen = 0, klen = 0;
+        if (!cp::detail::der_read_tlv(ep, eend, &etag, &eval, &elen, &enext) || etag != 0x30u ||
+            !cp::detail::der_read_tlv(eval, eval + elen, &ktag, &kval, &klen, &knext) ||
+            ktag != 0x0Cu)
+          return false;
+        out->emplace_back(reinterpret_cast<const char*>(kval), klen);
+        ep = enext;
+      }
+      return true;
+    };
+
+    // XML-only binary (no DER slot) must synthesize a COMPLETE DER blob carrying every XML key.
     auto sb_xml_only = build_superblob({
         {0, cd},
         {5, build_blob(0xfade7171, xml_in, strlen(xml_in))},
@@ -374,19 +408,27 @@ int main() {
     cp::ensure_app_cloudkit_entitlements(
         "/private/var/containers/Bundle/Application/UUID/WHATTHECAR.app/WHATTHECAR", &sig_xo);
     std::string xo_out(reinterpret_cast<const char*>(sig_xo.ents + 8), sig_xo.ents_len - 8);
-    check(sig_xo.der == nullptr && sig_xo.der_len == 0 &&
+    std::vector<std::string> xo_der_keys;
+    check(collect_der_keys(sig_xo.der, sig_xo.der_len, &xo_der_keys) && xo_der_keys.size() == 6 &&
+              xo_der_keys[0] == "application-identifier" &&
+              xo_der_keys[1] == "com.apple.developer.icloud-container-environment" &&
+              xo_der_keys[2] == "com.apple.developer.icloud-container-identifiers" &&
+              xo_der_keys[3] == "com.apple.developer.icloud-services" &&
+              xo_der_keys[4] == "com.apple.security.application-groups" &&
+              xo_der_keys[5] == "keychain-access-groups" &&
               xo_out.find("<string>iCloud.com.triband.whatthecar</string>") != std::string::npos &&
-              xo_out.find("<key>application-identifier</key>") != std::string::npos,
-          "XML-only app keeps der=null and preserves all XML keys with CloudKit added");
+              xo_out.find("<string>group.com.triband.whatthecar</string>") != std::string::npos,
+          "XML-only app synthesizes complete sorted DER preserving all XML keys plus CloudKit/group");
     cp::free_parsed_sig(&sig_xo);
 
-    // XML-only binary carrying EMPTY CloudKit keys must have them populated.
+    // XML-only binary carrying EMPTY CloudKit keys must have them populated in XML and DER.
     const char* xml_empty =
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<plist version=\"1.0\"><dict>\n"
         "\t<key>com.apple.developer.icloud-container-identifiers</key><array/>\n"
         "\t<key>com.apple.developer.icloud-services</key><array></array>\n"
         "\t<key>com.apple.developer.icloud-container-environment</key><string/>\n"
+        "\t<key>get-task-allow</key><true/>\n"
         "</dict></plist>\n";
     auto sb_empty = build_superblob({
         {0, cd},
@@ -401,13 +443,21 @@ int main() {
               &sig_empty),
           "empty CloudKit arrays/string trigger injection");
     std::string emp_out(reinterpret_cast<const char*>(sig_empty.ents + 8), sig_empty.ents_len - 8);
-    check(sig_empty.der == nullptr && sig_empty.der_len == 0 &&
+    std::vector<std::string> emp_der_keys;
+    check(collect_der_keys(sig_empty.der, sig_empty.der_len, &emp_der_keys) &&
+              emp_der_keys.size() == 5 &&
+              emp_der_keys[0] == "com.apple.developer.icloud-container-environment" &&
+              emp_der_keys[1] == "com.apple.developer.icloud-container-identifiers" &&
+              emp_der_keys[2] == "com.apple.developer.icloud-services" &&
+              emp_der_keys[3] == "com.apple.security.application-groups" &&
+              emp_der_keys[4] == "get-task-allow" &&
               emp_out.find("<string>iCloud.com.triband.whatthecar</string>") != std::string::npos &&
               emp_out.find("<string>CloudKit</string>") != std::string::npos &&
               emp_out.find("<string>Production</string>") != std::string::npos &&
+              emp_out.find("<string>group.com.triband.whatthecar</string>") != std::string::npos &&
               emp_out.find("<array/>") == std::string::npos &&
               emp_out.find("<string/>") == std::string::npos,
-          "empty CloudKit arrays/string are filled while keeping der=null");
+          "empty CloudKit arrays/string are filled and synthesized into complete DER");
     cp::free_parsed_sig(&sig_empty);
   }
 

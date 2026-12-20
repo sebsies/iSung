@@ -307,28 +307,39 @@ static BOOL registerAppGroup(NSString* ident, uint64_t dataClass, NSString* pare
 // read from an app's main executable, matching MobileInstallation's provisioning step.
 static void provisionAppGroupsForBundle(NSString* appDir, NSString* bundleID, NSDictionary* info) {
   if (!appDir.length || !bundleID.length || ![info isKindOfClass:NSDictionary.class]) return;
-  NSString* exe = info[@"CFBundleExecutable"];
-  if (![exe isKindOfClass:NSString.class] || !exe.length || ![exe isEqualToString:exe.lastPathComponent])
-    return;
-  NSString* exePath = [appDir stringByAppendingPathComponent:exe];
-  uint8_t* xml = NULL;
-  size_t xmlLen = 0;
-  if (!adhoc_extract_xml_entitlements(exePath.fileSystemRepresentation, &xml, &xmlLen) || !xml)
-    return;
-  NSData* data = [NSData dataWithBytesNoCopy:xml length:xmlLen freeWhenDone:YES];
-  NSDictionary* ents = [NSPropertyListSerialization propertyListWithData:data
-                                                                 options:NSPropertyListImmutable
-                                                                  format:NULL
-                                                                   error:nil];
-  if (![ents isKindOfClass:NSDictionary.class]) return;
-  id rawGroups = ents[@"com.apple.security.application-groups"];
-  if (![rawGroups isKindOfClass:NSArray.class]) return;
   NSMutableArray<NSString*>* groups = [NSMutableArray array];
-  for (id g in (NSArray*)rawGroups) {
-    if ([g isKindOfClass:NSString.class] && ((NSString*)g).length && ![groups containsObject:g])
-      [groups addObject:g];
+  NSString* exe = info[@"CFBundleExecutable"];
+  if ([exe isKindOfClass:NSString.class] && exe.length && [exe isEqualToString:exe.lastPathComponent]) {
+    NSString* exePath = [appDir stringByAppendingPathComponent:exe];
+    uint8_t* xml = NULL;
+    size_t xmlLen = 0;
+    if (adhoc_extract_xml_entitlements(exePath.fileSystemRepresentation, &xml, &xmlLen) && xml) {
+      NSData* data = [NSData dataWithBytesNoCopy:xml length:xmlLen freeWhenDone:YES];
+      NSDictionary* ents = [NSPropertyListSerialization propertyListWithData:data
+                                                                     options:NSPropertyListImmutable
+                                                                      format:NULL
+                                                                       error:nil];
+      if ([ents isKindOfClass:NSDictionary.class]) {
+        id rawGroups = ents[@"com.apple.security.application-groups"];
+        if ([rawGroups isKindOfClass:NSArray.class]) {
+          for (id g in (NSArray*)rawGroups) {
+            if ([g isKindOfClass:NSString.class] && ((NSString*)g).length && ![groups containsObject:g])
+              [groups addObject:g];
+          }
+        }
+      }
+    }
   }
-  if (!groups.count) return;
+  id altGroups = info[@"ALTAppGroups"];
+  if ([altGroups isKindOfClass:NSArray.class]) {
+    for (id g in (NSArray*)altGroups) {
+      if ([g isKindOfClass:NSString.class] && ((NSString*)g).length && ![groups containsObject:g])
+        [groups addObject:g];
+    }
+  }
+  if (!groups.count) {
+    [groups addObject:[@"group." stringByAppendingString:bundleID]];
+  }
   for (NSString* groupID in groups) {
     NSError* err = nil;
     NSURL* groupURL = container(@"MCMSharedDataContainer", groupID, &err);
