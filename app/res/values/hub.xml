@@ -28,4 +28,28 @@
     <string name="hub_quick_button_detail">Show an on-screen button inside iOS for Settings and navigation</string>
     <string name="hub_restarting">Restarting…</string>
     <string name="hub_shutting_down">Shutting down…</string>
+
+    <!-- One UI 9 dashboard quick tiles -->
+    <string name="hub_tile_settings">Settings</string>
+    <string name="hub_tile_install">Install IPA</string>
+    <string name="hub_tile_setup">Setup</string>
+    <string name="hub_tile_diagnostics">Diagnostics</string>
+    <string name="hub_device_refresh_mode">Refresh mode</string>
+
+    <!-- One UI 9 Settings categories & section headings -->
+    <string name="settings_cat_device">Device &amp; system</string>
+    <string name="settings_cat_display">Display &amp; graphics</string>
+    <string name="settings_cat_apps">Apps &amp; files</string>
+    <string name="settings_cat_navigation">Navigation &amp; hardware</string>
+    <string name="settings_cat_diagnostics">Diagnostics &amp; support</string>
+    <string name="settings_cat_about">About iSung</string>
+    <string name="settings_cat_apps_summary">IPA installer, shared folder, clipboard</string>
+    <string name="settings_cat_apps_summary_pad">IPA installer, shared folder</string>
+    <string name="settings_cat_nav_summary">Quick actions, floating button, camera, mic</string>
+    <string name="settings_cat_diag_summary">Logs, network check, performance, crashes</string>
+    <string name="settings_section_power">Power</string>
+    <string name="settings_section_system">System</string>
+    <string name="settings_section_storage">Management</string>
+    <string name="settings_section_hardware">Hardware</string>
+    <string name="settings_section_support">Support &amp; feedback</string>
 </resources>

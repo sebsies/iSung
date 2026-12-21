@@ -2,25 +2,37 @@
 <resources>
     <color name="ic_launcher_background">#1A6EF2</color>
 
-    <!-- The app's one palette: SettingsActivity, SetupActivity and every dialog. A screen
-         names a role, never a raw colour, so the whole app can change together. -->
+    <!-- One UI 9 OLED Dark palette: SettingsActivity, HomeActivity, SetupActivity, and dialogs.
+         Screens name a role rather than a raw colour so the whole app updates together. -->
     <color name="bg">#FF000000</color>
     <color name="card">#FF17171A</color>
-    <color name="line">#FF2C2C30</color>
-    <color name="text_primary">#FFF5F5F7</color>
-    <color name="text_secondary">#FF8E8E93</color>
-    <color name="accent">#FF1A6EF2</color>
-    <color name="ok">#FF3DDC84</color>
-    <color name="info">#FF0A84FF</color>
-    <color name="warn">#FFFFB340</color>
-    <color name="error">#FFFF453A</color>
+    <color name="card_stroke">#FF26262C</color>
+    <color name="surface_pill">#FF232329</color>
+    <color name="line">#FF26262C</color>
+    <color name="text_primary">#FFF7F7FA</color>
+    <color name="text_secondary">#FF96969F</color>
+    <color name="accent">#FF3E91FF</color>
+    <color name="ok">#FF2ED573</color>
+    <color name="info">#FF3E91FF</color>
+    <color name="warn">#FFFFAB40</color>
+    <color name="error">#FFFF5252</color>
 
-    <!-- The glass the install history and the guest quick actions float on. -->
-    <color name="glass_top">#F0434A57</color>
-    <color name="glass_bottom">#F51C1E27</color>
-    <color name="glass_line">#77FFFFFF</color>
+    <!-- One UI 9 category icon badge colours. -->
+    <color name="badge_device">#FF3E91FF</color>
+    <color name="badge_display">#FF4F8BFF</color>
+    <color name="badge_apps">#FF2ED573</color>
+    <color name="badge_navigation">#FF8C6CFF</color>
+    <color name="badge_diagnostics">#FFFF9F43</color>
+    <color name="badge_about">#FF26C6DA</color>
+    <color name="badge_danger">#FFFF5252</color>
 
-    <!-- Dialog text and filled input fields. -->
-    <color name="dialog_message">#FFD1D1D6</color>
-    <color name="dialog_input_fill">#FF2C2C2E</color>
+    <!-- Frosted surface used by install history and guest quick actions. -->
+    <color name="glass_top">#EE262A34</color>
+    <color name="glass_bottom">#F414161D</color>
+    <color name="glass_line">#44FFFFFF</color>
+
+    <!-- Dialog surface, body text, and filled input fields. -->
+    <color name="dialog_card">#FF1C1C22</color>
+    <color name="dialog_message">#FFD5D5DC</color>
+    <color name="dialog_input_fill">#FF26262D</color>
 </resources>

@@ -19,34 +19,28 @@ import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.Switch;
 import android.widget.TextView;
 
-import java.util.Locale;
-
 /**
- * The one card-and-row kit the settings and the first-run guide are built from, so that a
- * new setting or a new step looks like every other. Colours come from res/values/colors.xml
- * and the sizes below; nothing here draws a colour of its own.
- *
- * The pieces the two screens share: a card of rows ({@link #card}), a row ({@link #row}),
- * a line of a check ({@link #check}), a block of code ({@link #code}), a button
- * ({@link #button}), and a bar of progress ({@link #progress}). The first-run guide's own
- * layout helpers ({@link #text}, {@link #paragraph}, {@link #label}) ride along, because the
- * guide is nothing but these.
+ * The shared One UI 9 card-and-row kit used by HomeActivity, SettingsActivity, and SetupActivity.
+ * Colours come from res/values/colors.xml so the whole app updates together.
  */
 final class Ui {
     final Activity a;
-    final int bg, card, line, textPrimary, textSecondary, accent, ok, info, warn, error;
-    /** The card's corner, and how tall a row stands. */
+    final int bg, card, cardStroke, surfacePill, line, textPrimary, textSecondary, accent, ok, info, warn, error;
+    /** The One UI 9 card corner radius and minimum row height. */
     private final int radius, rowHeight;
 
     Ui(Activity a) {
         this.a = a;
         bg = a.getColor(R.color.bg);
         card = a.getColor(R.color.card);
+        cardStroke = a.getColor(R.color.card_stroke);
+        surfacePill = a.getColor(R.color.surface_pill);
         line = a.getColor(R.color.line);
         textPrimary = a.getColor(R.color.text_primary);
         textSecondary = a.getColor(R.color.text_secondary);
@@ -55,8 +49,8 @@ final class Ui {
         info = a.getColor(R.color.info);
         warn = a.getColor(R.color.warn);
         error = a.getColor(R.color.error);
-        radius = dp(12);
-        rowHeight = dp(52);
+        radius = dp(26);
+        rowHeight = dp(58);
     }
 
     int dp(float v) {
@@ -102,7 +96,7 @@ final class Ui {
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);
-        t.setLineSpacing(0, 1.15f);
+        t.setLineSpacing(0, 1.18f);
         parent.addView(t);
         return t;
     }
@@ -113,7 +107,7 @@ final class Ui {
         t.setText(words(s));
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);
-        t.setLineSpacing(0, 1.2f);
+        t.setLineSpacing(0, 1.22f);
         parent.addView(t, wrap(top));
         return t;
     }
@@ -121,7 +115,83 @@ final class Ui {
     /** A grey paragraph under a card (the about and license pages). */
     void paragraph(LinearLayout parent, CharSequence s) {
         TextView t = label(parent, s, 14, textSecondary);
-        t.setPadding(dp(4), dp(16), dp(4), 0);
+        t.setPadding(dp(8), dp(14), dp(8), 0);
+    }
+
+    // ---- One UI 9 visual primitives ----
+
+    /** A soft tinted squircle badge holding a crisp white 20dp vector icon. */
+    FrameLayout iconBadge(int iconRes, int badgeColor) {
+        FrameLayout box = new FrameLayout(a);
+        GradientDrawable bgDrawable = new GradientDrawable();
+        bgDrawable.setColor(badgeColor);
+        bgDrawable.setCornerRadius(dp(12));
+        box.setBackground(bgDrawable);
+        ImageView icon = new ImageView(a);
+        icon.setImageResource(iconRes);
+        icon.setColorFilter(Color.WHITE);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(20), dp(20));
+        lp.gravity = Gravity.CENTER;
+        box.addView(icon, lp);
+        LinearLayout.LayoutParams outer = new LinearLayout.LayoutParams(dp(36), dp(36));
+        outer.setMarginEnd(dp(14));
+        box.setLayoutParams(outer);
+        return box;
+    }
+
+    /** A soft tinted badge using a semi-transparent fill and matching tinted icon (e.g. danger rows). */
+    FrameLayout softIconBadge(int iconRes, int tintColor) {
+        FrameLayout box = new FrameLayout(a);
+        GradientDrawable bgDrawable = new GradientDrawable();
+        bgDrawable.setColor((tintColor & 0x00FFFFFF) | 0x26000000);
+        bgDrawable.setCornerRadius(dp(12));
+        box.setBackground(bgDrawable);
+        ImageView icon = new ImageView(a);
+        icon.setImageResource(iconRes);
+        icon.setColorFilter(tintColor);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(20), dp(20));
+        lp.gravity = Gravity.CENTER;
+        box.addView(icon, lp);
+        LinearLayout.LayoutParams outer = new LinearLayout.LayoutParams(dp(36), dp(36));
+        outer.setMarginEnd(dp(14));
+        box.setLayoutParams(outer);
+        return box;
+    }
+
+    /** A One UI 9 pill switch matching the app's accent and surface palette. */
+    Switch styledSwitch(boolean on) {
+        Switch toggle = new Switch(a);
+        ColorStateList track = new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{accent, 0xFF3A3A42});
+        toggle.setTrackTintList(track);
+        toggle.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
+        toggle.setChecked(on);
+        return toggle;
+    }
+
+    /** A rounded ripple drawable with the given fill colour and corner radius in px. */
+    RippleDrawable roundRipple(int radiusPx, int fillColor) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(fillColor);
+        shape.setCornerRadius(radiusPx);
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(Color.WHITE);
+        mask.setCornerRadius(radiusPx);
+        return new RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), shape, mask);
+    }
+
+    /** A One UI 9 pill button with no elevation shadow animator. */
+    Button pillButton(int fillColor, int textColor) {
+        Button b = new Button(a);
+        b.setAllCaps(false);
+        b.setTextColor(textColor);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        b.setStateListAnimator(null);
+        b.setBackground(roundRipple(dp(28), fillColor));
+        b.setPadding(dp(20), 0, dp(20), 0);
+        return b;
     }
 
     // ---- cards and rows ----
@@ -132,13 +202,14 @@ final class Ui {
     }
 
     /**
-     * The same card, its outline in {@code stroke} where that is not 0: the one the start
-     * notice is framed with, so that the page reads as one warning rather than two cards.
+     * The same card, its outline in {@code stroke} where that is not 0; otherwise a subtle
+     * 1dp card_stroke hairline for crisp separation on OLED black.
      */
     LinearLayout card(LinearLayout body, String heading, int stroke) {
         if (heading != null) {
-            TextView h = label(body, heading.toUpperCase(Locale.getDefault()), 13, textSecondary);
-            h.setPadding(dp(16), dp(24), dp(16), 0);
+            TextView h = label(body, heading, 13, textSecondary);
+            h.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            h.setPadding(dp(20), dp(22), dp(20), dp(8));
         }
         LinearLayout g = new LinearLayout(a);
         g.setOrientation(LinearLayout.VERTICAL);
@@ -146,13 +217,57 @@ final class Ui {
         bgDrawable.setColor(card);
         bgDrawable.setCornerRadius(radius);
         if (stroke != 0) bgDrawable.setStroke(dp(2), stroke);
+        else bgDrawable.setStroke(dp(1), cardStroke);
         g.setBackground(bgDrawable);
         g.setClipToOutline(true);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(heading != null ? 8 : 20);
+        lp.topMargin = dp(heading != null ? 0 : 16);
         body.addView(g, lp);
         return g;
+    }
+
+    /**
+     * A One UI 9 category row: leading squircle icon badge, medium title, optional summary,
+     * and trailing chevron, with a divider aligned to the text column.
+     */
+    TextView categoryRow(LinearLayout group, int iconRes, int badgeColor, String label, String detail,
+                         View.OnClickListener click) {
+        return iconRow(group, iconBadge(iconRes, badgeColor), label, detail, textPrimary, click);
+    }
+
+    /** A One UI 9 destructive/power row with a soft red icon badge and red title. */
+    TextView dangerRow(LinearLayout group, int iconRes, String label, String detail,
+                       View.OnClickListener click) {
+        return iconRow(group, softIconBadge(iconRes, error), label, detail, error, click);
+    }
+
+    private TextView iconRow(LinearLayout group, View badge, String label, String detail,
+                             int titleColor, View.OnClickListener click) {
+        separator(group, dp(70));
+        LinearLayout r = new LinearLayout(a);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(dp(20), dp(14), dp(16), dp(14));
+        r.setMinimumHeight(dp(64));
+        if (click != null) {
+            r.setBackground(ripple());
+            r.setOnClickListener(click);
+        }
+        r.addView(badge);
+        LinearLayout texts = new LinearLayout(a);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView titleView = label(texts, label, 16, titleColor);
+        titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        TextView d = null;
+        if (detail != null) {
+            d = label(texts, detail, 13, textSecondary);
+            d.setPadding(0, dp(2), 0, 0);
+        }
+        r.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        r.addView(chevron());
+        group.addView(r);
+        return d;
     }
 
     /**
@@ -165,25 +280,27 @@ final class Ui {
 
     /** An optional help message, opened independently of the row's action. */
     TextView row(LinearLayout group, String label, String detail, int help, View.OnClickListener click) {
-        separator(group);
-        LinearLayout r = createRow(label, detail, chevron(), dp(12), dp(12), click);
+        separator(group, dp(20));
+        LinearLayout r = createRow(label, detail, chevron(), dp(13), dp(16), click);
         TextView d = detail != null ? (TextView) ((LinearLayout) r.getChildAt(0)).getChildAt(1) : null;
         if (help == 0) {
             group.addView(r);
         } else {
-            // 说明按钮和主操作并排，查看说明时不会触发设置变更或日志收集。
             LinearLayout actions = new LinearLayout(a);
+            actions.setGravity(Gravity.CENTER_VERTICAL);
             actions.addView(r, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
             ImageButton info = new ImageButton(a);
-            info.setBackground(ripple());
+            info.setBackground(roundRipple(dp(22), Color.TRANSPARENT));
             info.setImageResource(android.R.drawable.ic_menu_info_details);
-            info.setScaleType(ImageButton.ScaleType.CENTER);
+            info.setScaleType(ImageView.ScaleType.CENTER);
             info.setColorFilter(accent);
             info.setContentDescription(a.getString(R.string.settings_help_button, label));
             info.setTooltipText(info.getContentDescription());
             info.setOnClickListener(v -> Dialogs.builder(a)
                     .setTitle(label).setMessage(help).setPositiveButton(android.R.string.ok, null).show());
-            actions.addView(info, new LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.MATCH_PARENT));
+            LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+            infoLp.setMarginEnd(dp(8));
+            actions.addView(info, infoLp);
             group.addView(actions);
         }
         return d;
@@ -195,15 +312,15 @@ final class Ui {
      */
     void controlRow(LinearLayout group, String label, String detail, View control,
                     View.OnClickListener click) {
-        separator(group);
-        group.addView(createRow(label, detail, control, dp(8), dp(16), click));
+        separator(group, dp(20));
+        group.addView(createRow(label, detail, control, dp(11), dp(20), click));
     }
 
     private LinearLayout createRow(String label, String detail, View trailing,
                                    int padV, int padRight, View.OnClickListener click) {
         LinearLayout r = new LinearLayout(a);
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(dp(16), padV, padRight, padV);
+        r.setPadding(dp(20), padV, padRight, padV);
         r.setMinimumHeight(rowHeight);
         if (click != null) {
             r.setBackground(ripple());
@@ -211,22 +328,24 @@ final class Ui {
         }
         LinearLayout texts = new LinearLayout(a);
         texts.setOrientation(LinearLayout.VERTICAL);
-        label(texts, label, 17, textPrimary);
-        if (detail != null) label(texts, detail, 13, textSecondary);
+        TextView titleView = label(texts, label, 16, textPrimary);
+        titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        if (detail != null) {
+            TextView d = label(texts, detail, 13, textSecondary);
+            d.setPadding(0, dp(2), 0, 0);
+        }
         r.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         r.addView(trailing);
         return r;
     }
 
     /**
-     * A row that is on or off: the label and its explanation on the left, a switch on the
-     * right, and a tap anywhere on the row flipping it. What the settings use for a choice
-     * with two states, instead of a row whose detail words change.
+     * A row that is on or off: the label and its explanation on the left, a One UI 9 switch on
+     * the right, and a tap anywhere on the row flipping it.
      */
     Switch switchRow(LinearLayout group, String label, String detail, boolean on,
                      CompoundButton.OnCheckedChangeListener changed) {
-        Switch toggle = new Switch(a);
-        toggle.setChecked(on);
+        Switch toggle = styledSwitch(on);
         toggle.setOnCheckedChangeListener(changed);
         controlRow(group, label, detail, toggle, v -> toggle.toggle());
         return toggle;
@@ -235,7 +354,7 @@ final class Ui {
     /** A grey note at the foot of a card: what applies at the next boot, a default, a caveat. */
     void footer(LinearLayout card, CharSequence note) {
         TextView t = label(card, note, 13, textSecondary);
-        t.setPadding(dp(16), dp(2), dp(16), dp(14));
+        t.setPadding(dp(20), dp(2), dp(20), dp(16));
     }
 
     /** A line of a check: a mark in the colour of the verdict, what was checked, the finding. */
@@ -254,7 +373,7 @@ final class Ui {
         l.setText(words(label));
         l.setTextColor(textPrimary);
         l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        l.setTypeface(Typeface.DEFAULT_BOLD);
+        l.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         words.addView(l);
         TextView f = new TextView(a);
         f.setText(words(finding));
@@ -270,16 +389,17 @@ final class Ui {
      * under it, with no chevron and nothing to tap (the start notice's "what to expect").
      */
     void noteRow(LinearLayout group, CharSequence title, CharSequence detail) {
-        separator(group);
+        separator(group, dp(20));
         LinearLayout r = new LinearLayout(a);
         r.setOrientation(LinearLayout.VERTICAL);
-        r.setPadding(dp(16), dp(12), dp(16), dp(12));
+        r.setPadding(dp(20), dp(14), dp(20), dp(14));
         TextView l = label(r, title, 16, textPrimary);
-        l.setTypeface(Typeface.DEFAULT_BOLD);
+        l.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         l.setText(words(title));
         if (detail != null) {
             TextView d = label(r, detail, 14, warn);
             d.setText(words(detail));
+            d.setPadding(0, dp(2), 0, 0);
         }
         group.addView(r);
     }
@@ -290,14 +410,15 @@ final class Ui {
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         t.setTextColor(textPrimary);
-        t.setLineSpacing(0, 1.2f);
+        t.setLineSpacing(0, 1.25f);
         t.setTypeface(Typeface.MONOSPACE);
         t.setTextIsSelectable(true);
         GradientDrawable bgDrawable = new GradientDrawable();
         bgDrawable.setColor(card);
-        bgDrawable.setCornerRadius(dp(8));
+        bgDrawable.setStroke(dp(1), cardStroke);
+        bgDrawable.setCornerRadius(dp(14));
         t.setBackground(bgDrawable);
-        t.setPadding(dp(12), dp(10), dp(12), dp(10));
+        t.setPadding(dp(14), dp(12), dp(14), dp(12));
         parent.addView(t, wrap(dp(12)));
         return t;
     }
@@ -312,17 +433,23 @@ final class Ui {
         return p;
     }
 
-    // ---- buttons (the guide's own) ----
+    // ---- buttons (One UI 9 pill style) ----
 
-    /** A secondary button: the card's colour, the accent's words. */
+    /** A secondary pill button: elevated surface pill with crisp primary text. */
     Button button(LinearLayout parent, String label, View.OnClickListener click) {
         Button b = new Button(a);
         b.setText(words(label));
         b.setAllCaps(false);
+        b.setStateListAnimator(null);
         b.setOnClickListener(click);
-        b.setBackgroundTintList(ColorStateList.valueOf(card));
-        b.setTextColor(accent);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+        b.setBackground(roundRipple(dp(24), surfacePill));
+        b.setTextColor(textPrimary);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        b.setMinimumHeight(dp(42));
+        b.setPadding(dp(18), 0, dp(18), 0);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(8);
         lp.rightMargin = dp(8);
@@ -330,54 +457,67 @@ final class Ui {
         return b;
     }
 
-    /** The guide's forward button: filled with the accent. */
+    /** The guide's forward button: filled One UI 9 blue pill with white bold text. */
     void primary(Button b) {
         b.setAllCaps(false);
-        b.setBackgroundTintList(ColorStateList.valueOf(accent));
-        b.setTextColor(Color.BLACK);
-        b.setMinWidth(dp(120));
+        b.setStateListAnimator(null);
+        b.setBackground(roundRipple(dp(26), accent));
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        b.setMinHeight(dp(46));
+        b.setMinWidth(dp(128));
+        b.setPadding(dp(22), 0, dp(22), 0);
     }
 
-    /** The guide's back button: flat, in the secondary grey. */
+    /** The guide's back button: flat pill ripple in secondary grey. */
     void flat(Button b) {
         b.setAllCaps(false);
-        b.setBackgroundTintList(ColorStateList.valueOf(bg));
+        b.setStateListAnimator(null);
+        b.setBackground(roundRipple(dp(24), Color.TRANSPARENT));
         b.setTextColor(textSecondary);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setMinHeight(dp(44));
+        b.setPadding(dp(16), 0, dp(16), 0);
     }
 
     // ---- the pieces both screens reach for ----
 
     /** A full-width layout parameter with a top margin. */
     LinearLayout.LayoutParams wrap(int top) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = top;
         return lp;
     }
 
-    /** The hairline above a row, inset from the card's edge, when the card already has one. */
-    private void separator(LinearLayout group) {
+    /** The hairline above a row, inset from the card's edges, when the card already has one. */
+    private void separator(LinearLayout group, int leftInset) {
         if (group.getChildCount() == 0) return;
         View v = new View(a);
         v.setBackgroundColor(line);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1);
-        lp.leftMargin = dp(16);
+        lp.setMarginStart(leftInset);
+        lp.setMarginEnd(dp(20));
         group.addView(v, lp);
     }
 
-    private TextView chevron() {
-        TextView chevron = new TextView(a);
-        chevron.setText("›");
-        chevron.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-        chevron.setTextColor(textSecondary);
-        chevron.setPadding(dp(8), 0, 0, dp(2));
-        // The row's own words say where it goes; the glyph itself is punctuation to a reader.
+    private ImageView chevron() {
+        ImageView chevron = new ImageView(a);
+        chevron.setImageResource(R.drawable.ic_oneui_chevron);
+        chevron.setColorFilter(textSecondary);
+        chevron.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(20), dp(20));
+        lp.setMarginStart(dp(8));
+        chevron.setLayoutParams(lp);
         chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return chevron;
     }
 
     private Drawable ripple() {
-        int rippleColor = (textPrimary & 0x00FFFFFF) | 0x22000000;
+        int rippleColor = (textPrimary & 0x00FFFFFF) | 0x20000000;
         return new RippleDrawable(ColorStateList.valueOf(rippleColor), null,
                 new ColorDrawable(textPrimary));
     }
@@ -385,8 +525,7 @@ final class Ui {
     // ---- the glass sheet (the install history, the guest quick actions) ----
 
     /**
-     * The rounded sheet a dialog floats on: the palette's glass, a hairline round it. The
-     * install history and the guest quick actions both use this one, so the two read alike.
+     * The rounded sheet a dialog floats on: the palette's glass, a hairline round it.
      */
     GradientDrawable sheet(int radius) {
         return glass(radius, a.getColor(R.color.glass_top), a.getColor(R.color.glass_bottom),
@@ -397,21 +536,19 @@ final class Ui {
      * A rounded sheet of the two colours (top then bottom): a tile, a card, a dialog's back.
      */
     static GradientDrawable glass(int radius, int top, int bottom) {
-        return glass(radius, top, bottom, 0x77ffffff);
+        return glass(radius, top, bottom, 0x55ffffff);
     }
 
     private static GradientDrawable glass(int radius, int top, int bottom, int stroke) {
         GradientDrawable bgDrawable = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {top, bottom});
+                new int[]{top, bottom});
         bgDrawable.setCornerRadius(radius);
         bgDrawable.setStroke(1, stroke);
         return bgDrawable;
     }
 
     /**
-     * A single-choice list on the app's own dark card, its chosen item in the accent's
-     * colour: what the settings' "rendering quality", "interface size" and GPU mode use,
-     * instead of the system's light dialog.
+     * A single-choice list on the app's own dark card, its chosen item in the accent's colour.
      */
     AlertDialog choose(CharSequence title, String[] labels, int checked, ChoiceChoice picked) {
         AlertDialog.Builder b = Dialogs.builder(a);

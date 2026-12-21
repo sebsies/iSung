@@ -84,12 +84,21 @@ public final class SetupActivity extends Activity {
         int pad = dp(24);
         root.setPadding(pad, dp(32), pad, dp(16));
 
-        stepLabel = text(root, "", 13, GREY);
-        title = text(root, "", 28, WHITE);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setPadding(0, dp(4), 0, dp(16));
+        stepLabel = text(root, "", 12, ui.accent);
+        stepLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        GradientDrawable stepBg = new GradientDrawable();
+        stepBg.setColor((ui.accent & 0x00FFFFFF) | 0x22000000);
+        stepBg.setCornerRadius(dp(12));
+        stepLabel.setBackground(stepBg);
+        stepLabel.setPadding(dp(11), dp(4), dp(11), dp(4));
+        stepLabel.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        title = text(root, "", 30, WHITE);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        title.setPadding(0, dp(10), 0, dp(18));
 
         scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
         body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(body);
@@ -98,7 +107,7 @@ public final class SetupActivity extends Activity {
 
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(0, dp(12), 0, 0);
+        bar.setPadding(0, dp(14), 0, dp(4));
         back = new Button(this);
         back.setText(R.string.back);
         back.setOnClickListener(v -> {

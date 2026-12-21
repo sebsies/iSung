@@ -60,7 +60,7 @@ final class GuestQuickActions {
     private void updateButton() {
         boolean show = active && !restarting && dialog == null && prefs.getBoolean(QuickButton.ENABLED, false);
         if (show && floating == null) {
-            floating = new QuickButton(activity, prefs, background(24, 0xbc586273, 0xcc19212d), this::show, panel::home);
+            floating = new QuickButton(activity, prefs, background(26, 0xEE262A34, 0xF414161D), this::show, panel::home);
             floating.attach(activity.findViewById(android.R.id.content));
         }
         if (floating != null) floating.setVisibility(show ? View.VISIBLE : View.GONE);
@@ -78,13 +78,13 @@ final class GuestQuickActions {
     private GradientDrawable background(int radius, int top, int bottom) {
         GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{top, bottom});
         g.setCornerRadius(dp(radius));
-        g.setStroke(dp(1), 0x88ffffff);
+        g.setStroke(dp(1), 0x44FFFFFF);
         return g;
     }
 
     private LinearLayout.LayoutParams cell() {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(76), dp(52));
-        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(78), dp(54));
+        lp.setMargins(dp(5), dp(5), dp(5), dp(5));
         return lp;
     }
 
@@ -101,8 +101,8 @@ final class GuestQuickActions {
         b.setTooltipText(activity.getString(label));
         b.setImageResource(icon);
         b.setScaleType(ImageView.ScaleType.CENTER);
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x66ffffff),
-                background(17, 0x558f99a8, 0x50293442), null));
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF),
+                background(18, 0x443A404F, 0x4420242E), null));
         b.setOnClickListener(v -> { close(); action.run(); });
         row.addView(b, cell());
         return b;
