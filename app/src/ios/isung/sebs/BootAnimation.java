@@ -8,6 +8,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -16,10 +17,13 @@ import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Looping Samsung One UI Blue boot animations shown while iOS starts.
- * Each boot picks one of three animations at random:
+ * Each boot picks one of six animations at random:
  *   0: Expressive Punctuation Chat (9s loop)
  *   1: Android Surprised by Falling Apple, Then Eating It (10s loop)
  *   2: Balancing Act & Tumble (8s loop)
+ *   3: Head-Pop Swap / Peek-a-Boo (9s loop)
+ *   4: Antenna Wi-Fi / Signal Sync (9s loop)
+ *   5: Sleepy Boot / Wake-Up Boop (10s loop)
  */
 final class BootAnimation {
     /** Seconds after which status text may appear and iOS may fade in once Home Screen is ready. */
@@ -27,8 +31,11 @@ final class BootAnimation {
     /** Reference width and vertical bounds in animation units. */
     static final float WIDTH = 260, TOP = -160, BOTTOM = 140;
 
+    private static final int VARIANT_COUNT = 6;
     private static final int WHITE = 0xFFF5F5F7;
     private static final int ANTENNA_BLUE = 0xFF3A96FF;
+    private static final int WAVE_BLUE = 0xFF4AA3FF;
+    private static final int TIP_GLOW_BLUE = 0xFF7CC0FF;
     private static final int BUBBLE_DARK = 0xFF141417;
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -36,6 +43,11 @@ final class BootAnimation {
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint zPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private final RadialGradient appleGlow;
+    private final RadialGradient syncGlow;
 
     private final Path body = new Path();
     private final Path headDome = new Path();
@@ -43,12 +55,16 @@ final class BootAnimation {
     private final Path rightArm = new Path();
     private final Path antennas = new Path();
     private final Path dizzyEyes = new Path();
+    private final Path sleepEyes = new Path();
+    private final Path sparksPath = new Path();
     private final Path apple = new Path();
     private final Path bubble66 = new Path();
     private final Path bubble72 = new Path();
 
+    private final RectF clipTorso = new RectF(-180f, -220f, 180f, -44f);
+    private final RectF arcBounds = new RectF();
     private final float[] tmp2 = new float[2];
-    private int variant = ThreadLocalRandom.current().nextInt(3);
+    private int variant = ThreadLocalRandom.current().nextInt(VARIANT_COUNT);
 
     BootAnimation() {
         blueFill.setShader(new LinearGradient(
@@ -56,6 +72,17 @@ final class BootAnimation {
                 new int[]{0xFF4AA3FF, 0xFF2275F5, 0xFF1454D4},
                 new float[]{0f, 0.55f, 1f},
                 Shader.TileMode.CLAMP));
+
+        appleGlow = new RadialGradient(
+                0f, -10f, 130f,
+                new int[]{0x8CFFFFFF, 0x384AA3FF, 0x004AA3FF},
+                new float[]{0f, 0.55f, 1f},
+                Shader.TileMode.CLAMP);
+        syncGlow = new RadialGradient(
+                0f, 0f, 44f,
+                new int[]{0xF2FFFFFF, 0x8C4AA3FF, 0x001454D4},
+                new float[]{0f, 0.40f, 1f},
+                Shader.TileMode.CLAMP);
 
         body.addRoundRect(-84f, -44f, 84f, 74f,
                 new float[]{0f, 0f, 0f, 0f, 34f, 34f, 34f, 34f}, Path.Direction.CW);
@@ -75,6 +102,20 @@ final class BootAnimation {
         dizzyEyes.moveTo(46f, -97f);
         dizzyEyes.lineTo(31f, -90f);
         dizzyEyes.lineTo(46f, -83f);
+
+        sleepEyes.moveTo(-48f, -88f);
+        sleepEyes.quadTo(-37f, -77f, -26f, -88f);
+        sleepEyes.moveTo(26f, -88f);
+        sleepEyes.quadTo(37f, -77f, 48f, -88f);
+
+        sparksPath.moveTo(-88f, -132f);
+        sparksPath.lineTo(-104f, -148f);
+        sparksPath.moveTo(-70f, -148f);
+        sparksPath.lineTo(-74f, -168f);
+        sparksPath.moveTo(88f, -132f);
+        sparksPath.lineTo(104f, -148f);
+        sparksPath.moveTo(70f, -148f);
+        sparksPath.lineTo(74f, -168f);
 
         Path whole = new Path();
         whole.moveTo(0f, -58f);
@@ -112,6 +153,9 @@ final class BootAnimation {
         textPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         textPaint.setTextAlign(Paint.Align.CENTER);
         textPaint.setTextSize(38f);
+
+        zPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        zPaint.setTextAlign(Paint.Align.CENTER);
     }
 
     private static void buildBubble(Path out, float hw) {
@@ -131,9 +175,9 @@ final class BootAnimation {
         out.close();
     }
 
-    /** Picks one of the 3 animations at random for a new boot. */
+    /** Picks one of the 6 animations at random for a new boot. */
     void pickRandom() {
-        variant = ThreadLocalRandom.current().nextInt(3);
+        variant = ThreadLocalRandom.current().nextInt(VARIANT_COUNT);
     }
 
     /** Draws the selected animation looping seamlessly at `t` seconds. */
@@ -148,8 +192,17 @@ final class BootAnimation {
             case 1:
                 drawEating(c, (t % 10f) / 10f);
                 break;
-            default:
+            case 2:
                 drawBalancing(c, (t % 8f) / 8f);
+                break;
+            case 3:
+                drawHeadPop(c, (t % 9f) / 9f);
+                break;
+            case 4:
+                drawSignalSync(c, (t % 9f) / 9f);
+                break;
+            default:
+                drawSleepy(c, (t % 10f) / 10f);
                 break;
         }
         c.restore();
@@ -375,6 +428,359 @@ final class BootAnimation {
         c.restoreToCount(saved);
     }
 
+    // ---- Animation 3: Head-Pop Swap / Peek-a-Boo (9s) ----
+
+    private void drawHeadPop(Canvas c, float u) {
+        float masterOp = eval1D(u, HP_OP_KT, HP_OP_V, EASE_SP);
+        if (masterOp <= 0.004f) return;
+        int alpha = Math.min(255, Math.max(0, Math.round(255f * masterOp)));
+        int saved = alpha < 255 ? c.saveLayerAlpha(-200f, -200f, 200f, 200f, alpha) : c.save();
+
+        c.save();
+        c.translate(0f, 46f);
+        c.translate(0f, 74f);
+        eval2D(u, HP_ROB_SC_KT, HP_ROB_SC_V, EASE_SP, tmp2);
+        c.scale(tmp2[0], tmp2[1]);
+        c.translate(0f, -74f);
+
+        float headRot = eval1D(u, HP_HEAD_KT, HP_HEAD_V, POP_SP);
+        float normalEyeOp = eval1D(u, HP_NEYE_KT, HP_NEYE_V, EASE_SP);
+        float appleEyeOp = 1f - normalEyeOp;
+        float eyeSy = eval1D(u, HP_EYE_KT, HP_EYE_V, null);
+
+        // Head dome (hinged at 84, -52)
+        c.save();
+        c.rotate(headRot, 84f, -52f);
+        stroke.setColor(ANTENNA_BLUE);
+        stroke.setAlpha(255);
+        stroke.setStrokeWidth(8.4f);
+        c.drawPath(antennas, stroke);
+        c.drawPath(headDome, blueFill);
+
+        if (normalEyeOp > 0.005f) {
+            c.save();
+            c.translate(0f, -90f);
+            c.scale(1f, eyeSy);
+            c.translate(0f, 90f);
+            fill.setColor(WHITE);
+            fill.setAlpha(Math.round(255f * normalEyeOp));
+            c.drawCircle(-37f, -90f, 8.8f, fill);
+            c.drawCircle(37f, -90f, 8.8f, fill);
+            c.restore();
+        }
+        if (appleEyeOp > 0.005f) {
+            float aEyePop = eval1D(u, HP_AEYE_KT, HP_AEYE_V, POP_SP);
+            fill.setColor(WHITE);
+            fill.setAlpha(Math.round(255f * appleEyeOp));
+            c.save();
+            c.translate(-37f, -90f);
+            c.scale(aEyePop, aEyePop * eyeSy);
+            c.drawPath(apple, fill);
+            c.restore();
+            c.save();
+            c.translate(37f, -90f);
+            c.scale(aEyePop, aEyePop * eyeSy);
+            c.drawPath(apple, fill);
+            c.restore();
+        }
+        c.restore();
+
+        // Peeking apple clipped above torso rim so it emerges from inside the body
+        float appOp = eval1D(u, HP_APP_OP_KT, HP_APP_OP_V, EASE_SP);
+        if (appOp > 0.004f) {
+            c.save();
+            c.clipRect(clipTorso);
+            int appAlpha = Math.min(255, Math.max(0, Math.round(255f * appOp)));
+            int appSaved = appAlpha < 255 ? c.saveLayerAlpha(-200f, -240f, 200f, 60f, appAlpha) : c.save();
+            eval2D(u, HP_APP_TR_KT, HP_APP_TR_V, POP_SP, tmp2);
+            c.translate(tmp2[0], tmp2[1]);
+            c.rotate(eval1D(u, HP_APP_ROT_KT, HP_APP_ROT_V, EASE_SP));
+            eval2D(u, HP_APP_SC_KT, HP_APP_SC_V, EASE_SP, tmp2);
+            c.scale(tmp2[0], tmp2[1]);
+            glowPaint.setShader(appleGlow);
+            glowPaint.setAlpha(255);
+            c.drawCircle(0f, -10f, 130f, glowPaint);
+            fill.setColor(WHITE);
+            fill.setAlpha(255);
+            c.drawPath(apple, fill);
+            c.restoreToCount(appSaved);
+            c.restore();
+        }
+
+        // Body & arms
+        c.drawPath(body, blueFill);
+        float lArm = eval1D(u, HP_LARM_KT, HP_LARM_V, POP_SP);
+        float rArm = eval1D(u, HP_RARM_KT, HP_RARM_V, POP_SP);
+        c.save();
+        c.rotate(lArm, -104f, -32f);
+        c.drawPath(leftArm, blueFill);
+        c.restore();
+        c.save();
+        c.rotate(rArm, 104f, -32f);
+        c.drawPath(rightArm, blueFill);
+        c.restore();
+
+        c.restore();
+        c.restoreToCount(saved);
+    }
+
+    // ---- Animation 4: Antenna Wi-Fi / Signal Sync (9s) ----
+
+    private void drawSignalSync(Canvas c, float u) {
+        float masterOp = eval1D(u, SIG_OP_KT, SIG_OP_V, EASE_SP);
+        if (masterOp <= 0.004f) return;
+        int alpha = Math.min(255, Math.max(0, Math.round(255f * masterOp)));
+        int saved = alpha < 255 ? c.saveLayerAlpha(-200f, -200f, 200f, 200f, alpha) : c.save();
+
+        // Blue waves radiating from robot antenna midpoint (-56, -18) toward center/apple
+        for (int i = 0; i < SIG_BW_STARTS.length; i++) {
+            float p = (u - SIG_BW_STARTS[i]) / 0.28f;
+            if (p <= 0f || p >= 1f) continue;
+            float r = 16f + cubicBezier(p, 0.2f, 0.6f, 0.4f, 1f) * 72f;
+            float op = p < 0.2f ? p / 0.2f : (1f - p) / 0.8f;
+            stroke.setColor(WAVE_BLUE);
+            stroke.setAlpha(Math.round(255f * Math.max(0f, Math.min(1f, op * 0.92f))));
+            stroke.setStrokeWidth(6f - p * 2.2f);
+            arcBounds.set(-56f - r, -18f - r, -56f + r, -18f + r);
+            c.drawArc(arcBounds, -42f, 84f, false, stroke);
+        }
+
+        // White waves radiating from apple center (72, -18) leftward toward center/robot
+        for (int i = 0; i < SIG_WW_STARTS.length; i++) {
+            float p = (u - SIG_WW_STARTS[i]) / 0.24f;
+            if (p <= 0f || p >= 1f) continue;
+            float r = 16f + cubicBezier(p, 0.2f, 0.6f, 0.4f, 1f) * 70f;
+            float op = p < 0.2f ? p / 0.2f : (1f - p) / 0.8f;
+            stroke.setColor(WHITE);
+            stroke.setAlpha(Math.round(255f * Math.max(0f, Math.min(1f, op * 0.92f))));
+            stroke.setStrokeWidth(6f - p * 2.2f);
+            arcBounds.set(72f - r, -18f - r, 72f + r, -18f + r);
+            c.drawArc(arcBounds, 138f, 84f, false, stroke);
+        }
+        stroke.setAlpha(255);
+
+        // Central merged sync pulse at (8, -18)
+        float dotOp = eval1D(u, SIG_DOT_OP_KT, SIG_DOT_OP_V, EASE_SP);
+        float ringOp = eval1D(u, SIG_RING_OP_KT, SIG_RING_OP_V, EASE_SP);
+        if (dotOp > 0.004f || ringOp > 0.004f) {
+            c.save();
+            c.translate(8f, -18f);
+            if (ringOp > 0.004f) {
+                float ringR = eval1D(u, SIG_RING_R_KT, SIG_RING_R_V, POP_SP);
+                stroke.setColor(WAVE_BLUE);
+                stroke.setAlpha(Math.round(255f * ringOp));
+                stroke.setStrokeWidth(3.5f);
+                c.drawCircle(0f, 0f, ringR, stroke);
+                stroke.setAlpha(255);
+            }
+            if (dotOp > 0.004f) {
+                float haloR = eval1D(u, SIG_HALO_R_KT, SIG_HALO_R_V, POP_SP);
+                if (haloR > 0.1f) {
+                    c.save();
+                    float hs = haloR / 44f;
+                    c.scale(hs, hs);
+                    glowPaint.setShader(syncGlow);
+                    glowPaint.setAlpha(Math.round(255f * dotOp));
+                    c.drawCircle(0f, 0f, 44f, glowPaint);
+                    c.restore();
+                }
+                float dotR = eval1D(u, SIG_DOT_R_KT, SIG_DOT_R_V, POP_SP);
+                fill.setColor(WHITE);
+                fill.setAlpha(Math.round(255f * dotOp));
+                c.drawCircle(0f, 0f, dotR, fill);
+            }
+            c.restore();
+        }
+
+        // Robot (left)
+        c.save();
+        c.translate(-80f, 48f);
+        c.scale(0.68f, 0.68f);
+        c.translate(0f, 74f);
+        eval2D(u, SIG_ROB_SC_KT, SIG_ROB_SC_V, EASE_SP, tmp2);
+        c.scale(tmp2[0], tmp2[1]);
+        c.translate(0f, -74f);
+
+        float headRot = eval1D(u, SIG_HEAD_KT, SIG_HEAD_V, POP_SP);
+        float eyeSy = eval1D(u, SIG_EYE_KT, SIG_EYE_V, null);
+        float lArm = eval1D(u, SIG_LARM_KT, SIG_LARM_V, POP_SP);
+        float rArm = eval1D(u, SIG_RARM_KT, SIG_RARM_V, POP_SP);
+        float tipGlow = eval1D(u, SIG_TIP_KT, SIG_TIP_V, EASE_SP);
+
+        c.drawPath(body, blueFill);
+        c.save();
+        c.rotate(headRot, 84f, -52f);
+        stroke.setColor(ANTENNA_BLUE);
+        stroke.setAlpha(255);
+        stroke.setStrokeWidth(8.4f);
+        c.drawPath(antennas, stroke);
+        if (tipGlow > 0.005f) {
+            fill.setColor(TIP_GLOW_BLUE);
+            fill.setAlpha(Math.round(255f * tipGlow));
+            c.drawCircle(-56.4f, -149.9f, 5f, fill);
+            c.drawCircle(56.4f, -149.9f, 5f, fill);
+        }
+        c.drawPath(headDome, blueFill);
+        c.save();
+        c.translate(0f, -90f);
+        c.scale(1f, eyeSy);
+        c.translate(0f, 90f);
+        fill.setColor(WHITE);
+        fill.setAlpha(255);
+        c.drawCircle(-37f, -90f, 8.8f, fill);
+        c.drawCircle(37f, -90f, 8.8f, fill);
+        c.restore();
+        c.restore();
+
+        c.save();
+        c.rotate(lArm, -104f, -32f);
+        c.drawPath(leftArm, blueFill);
+        c.restore();
+        c.save();
+        c.rotate(rArm, 104f, -32f);
+        c.drawPath(rightArm, blueFill);
+        c.restore();
+        c.restore();
+
+        // Floating apple (right)
+        float bob = (float) Math.sin(u * Math.PI * 6.0) * 4f;
+        float ayExtra = eval1D(u, SIG_APP_Y_KT, SIG_APP_Y_V, POP_SP);
+        float aRot = eval1D(u, SIG_APP_ROT_KT, SIG_APP_ROT_V, EASE_SP);
+        float aSc = eval1D(u, SIG_APP_SC_KT, SIG_APP_SC_V, POP_SP);
+        c.save();
+        c.translate(88f, -4f + bob + ayExtra);
+        c.rotate(aRot);
+        c.scale(aSc, aSc);
+        fill.setColor(WHITE);
+        fill.setAlpha(255);
+        c.drawPath(apple, fill);
+        c.restore();
+
+        c.restoreToCount(saved);
+    }
+
+    // ---- Animation 5: Sleepy Boot / Wake-Up Boop (10s) ----
+
+    private void drawSleepy(Canvas c, float u) {
+        float masterOp = eval1D(u, SLP_OP_KT, SLP_OP_V, EASE_SP);
+        if (masterOp <= 0.004f) return;
+        int alpha = Math.min(255, Math.max(0, Math.round(255f * masterOp)));
+        int saved = alpha < 255 ? c.saveLayerAlpha(-200f, -200f, 200f, 200f, alpha) : c.save();
+
+        // Floating z Z z while sleeping
+        float zKill = u >= 0.485f ? Math.max(0f, 1f - (u - 0.485f) / 0.03f) : 1f;
+        if (zKill > 0.005f) {
+            for (int i = 0; i < 3; i++) {
+                float phase = ((u * 2.2f) + i * 0.33f) % 1f;
+                float zx = 38f + phase * 48f + (float) Math.sin(phase * Math.PI * 2.0) * 8f;
+                float zy = -64f - phase * 92f;
+                float op = (phase < 0.18f ? phase / 0.18f : (phase > 0.78f ? (1f - phase) / 0.22f : 1f)) * zKill;
+                float rot = -10f + (float) Math.sin(phase * Math.PI * 2.0) * 8f;
+                zPaint.setTextSize(SLP_Z_SIZE[i]);
+                zPaint.setColor(SLP_Z_COLOR[i]);
+                zPaint.setAlpha(Math.round(255f * Math.max(0f, Math.min(1f, op * 0.9f))));
+                c.save();
+                c.translate(zx, zy);
+                c.rotate(rot);
+                c.drawText(SLP_Z_TEXT[i], 0f, 0f, zPaint);
+                c.restore();
+            }
+        }
+
+        float ry = eval1D(u, SLP_RY_KT, SLP_RY_V, POP_SP);
+        float rx = eval1D(u, SLP_RX_KT, SLP_RX_V, EASE_SP);
+
+        // Surprise sparks near antennas
+        float spOp = eval1D(u, SLP_SP_OP_KT, SLP_SP_OP_V, EASE_SP);
+        if (spOp > 0.005f) {
+            float spSc = eval1D(u, SLP_SP_SC_KT, SLP_SP_SC_V, POP_SP);
+            c.save();
+            c.translate(rx, ry - 18f);
+            c.scale(spSc, spSc);
+            stroke.setColor(WAVE_BLUE);
+            stroke.setAlpha(Math.round(255f * spOp));
+            stroke.setStrokeWidth(5.5f);
+            c.drawPath(sparksPath, stroke);
+            stroke.setAlpha(255);
+            c.restore();
+        }
+
+        // Robot
+        float breath = u < 0.48f ? (float) Math.sin(u * Math.PI * 10.0) * 0.025f : 0f;
+        eval2D(u, SLP_ROB_SC_KT, SLP_ROB_SC_V, POP_SP, tmp2);
+        c.save();
+        c.translate(rx, ry);
+        c.scale(tmp2[0] - breath * 0.5f, tmp2[1] + breath);
+
+        float headRot = eval1D(u, SLP_HEAD_KT, SLP_HEAD_V, POP_SP);
+        float awakeOp = eval1D(u, SLP_AWAKE_KT, SLP_AWAKE_V, null);
+        float sleepOp = 1f - awakeOp;
+        float eyeSy = eval1D(u, SLP_EYE_SY_KT, SLP_EYE_SY_V, null);
+        float eyeDx = eval1D(u, SLP_EYE_DX_KT, SLP_EYE_DX_V, POP_SP);
+        float eyeDy = eval1D(u, SLP_EYE_DY_KT, SLP_EYE_DY_V, POP_SP);
+        float lArm = eval1D(u, SLP_LARM_KT, SLP_LARM_V, POP_SP);
+        float rArm = eval1D(u, SLP_RARM_KT, SLP_RARM_V, POP_SP);
+
+        c.save();
+        c.rotate(headRot, 84f, -52f);
+        stroke.setColor(ANTENNA_BLUE);
+        stroke.setAlpha(255);
+        stroke.setStrokeWidth(8.4f);
+        c.drawPath(antennas, stroke);
+        c.drawPath(headDome, blueFill);
+
+        if (sleepOp > 0.005f) {
+            stroke.setColor(WHITE);
+            stroke.setAlpha(Math.round(255f * sleepOp));
+            stroke.setStrokeWidth(6.2f);
+            c.drawPath(sleepEyes, stroke);
+            stroke.setAlpha(255);
+        }
+        if (awakeOp > 0.005f) {
+            c.save();
+            // Glance toward the apple (robot's left / +x, slightly down) during double-blink & wave
+            c.translate(eyeDx, eyeDy - 90f);
+            c.scale(1f, eyeSy);
+            c.translate(0f, 90f);
+            fill.setColor(WHITE);
+            fill.setAlpha(Math.round(255f * awakeOp));
+            c.drawCircle(-37f, -90f, 8.8f, fill);
+            c.drawCircle(37f, -90f, 8.8f, fill);
+            c.restore();
+        }
+        c.restore();
+
+        c.drawPath(body, blueFill);
+        c.save();
+        c.rotate(lArm, -104f, -32f);
+        c.drawPath(leftArm, blueFill);
+        c.restore();
+        c.save();
+        c.rotate(rArm, 104f, -32f);
+        c.drawPath(rightArm, blueFill);
+        c.restore();
+        c.restore();
+
+        // Rolling apple entering from right, booping robot arm, hopping during wave
+        float aOp = eval1D(u, SLP_APP_OP_KT, SLP_APP_OP_V, EASE_SP);
+        if (aOp > 0.004f) {
+            float ax = eval1D(u, SLP_AX_KT, SLP_AX_V, POP_SP);
+            float ay = eval1D(u, SLP_AY_KT, SLP_AY_V, POP_SP);
+            float aRot = eval1D(u, SLP_AROT_KT, SLP_AROT_V, POP_SP);
+            eval2D(u, SLP_ASC_KT, SLP_ASC_V, EASE_SP, tmp2);
+            c.save();
+            c.translate(ax, ay);
+            c.rotate(aRot);
+            c.scale(tmp2[0], tmp2[1]);
+            fill.setColor(WHITE);
+            fill.setAlpha(Math.round(255f * aOp));
+            c.drawPath(apple, fill);
+            c.restore();
+        }
+
+        c.restoreToCount(saved);
+    }
+
     // ---- SMIL Keyframe & Cubic-Bezier Evaluators ----
 
     private static float eval1D(float u, float[] kt, float[] vals, float[] sp) {
@@ -387,7 +793,7 @@ final class BootAnimation {
                 float span = t1 - t0;
                 float frac = span > 0f ? (u - t0) / span : 0f;
                 if (sp != null) {
-                    int s = i * 4;
+                    int s = (sp.length == 4) ? 0 : i * 4;
                     frac = cubicBezier(frac, sp[s], sp[s + 1], sp[s + 2], sp[s + 3]);
                 }
                 return vals[i] + (vals[i + 1] - vals[i]) * frac;
@@ -414,7 +820,7 @@ final class BootAnimation {
                 float span = t1 - t0;
                 float frac = span > 0f ? (u - t0) / span : 0f;
                 if (sp != null) {
-                    int s = i * 4;
+                    int s = (sp.length == 4) ? 0 : i * 4;
                     frac = cubicBezier(frac, sp[s], sp[s + 1], sp[s + 2], sp[s + 3]);
                 }
                 int v = i * 2;
@@ -689,4 +1095,158 @@ final class BootAnimation {
             0.45f, 0.31f, 0.38f, 0.38f, 0.36f, 0.41f, 0.45f, 0.31f, 0.37f, 0.39f, 0.38f, 0.38f,
             0.38f, 0.38f};
     private static final float[] BAL_APP_SC_SP = repeatSpline(18, 0.3f, 0f, 0.2f, 1f);
+
+    // Shared 4-float cubic-bezier splines used by animations 3-5
+    private static final float[] EASE_SP = {0.25f, 0.1f, 0.25f, 1f};
+    private static final float[] POP_SP = {0.22f, 1.0f, 0.36f, 1f};
+
+    // ---- Keyframes: Animation 3 (Head-Pop Swap / Peek-a-Boo, 9s) ----
+
+    private static final float[] HP_OP_KT = {0f, 0.06f, 0.90f, 0.98f, 1f};
+    private static final float[] HP_OP_V = {0f, 1f, 1f, 0f, 0f};
+
+    private static final float[] HP_ROB_SC_KT = {
+            0f, 0.05f, 0.08f, 0.16f, 0.19f, 0.23f, 0.27f, 0.59f, 0.62f, 0.65f, 0.69f, 0.85f, 0.88f, 1f};
+    private static final float[] HP_ROB_SC_V = {
+            0.90f, 0.90f, 1.04f, 0.96f, 1f, 1f, 1f, 1f, 1.07f, 0.93f, 0.97f, 1.03f, 1f, 1f,
+            1f, 1f, 1.08f, 0.92f, 0.96f, 1.04f, 1f, 1f, 1f, 1f, 1.02f, 0.98f, 1f, 1f};
+
+    private static final float[] HP_HEAD_KT = {
+            0f, 0.10f, 0.125f, 0.15f, 0.18f, 0.23f, 0.26f, 0.56f, 0.61f, 0.635f, 0.66f, 0.685f, 1f};
+    private static final float[] HP_HEAD_V = {
+            0f, 0f, 7f, 0f, 0f, 54f, 49f, 49f, -5f, 3f, -1.5f, 0f, 0f};
+
+    private static final float[] HP_LARM_KT = {0f, 0.19f, 0.24f, 0.56f, 0.62f, 0.68f, 0.72f, 0.84f, 0.89f, 1f};
+    private static final float[] HP_LARM_V = {0f, 0f, 26f, 22f, -6f, 0f, 0f, 18f, 0f, 0f};
+    private static final float[] HP_RARM_KT = HP_LARM_KT;
+    private static final float[] HP_RARM_V = {0f, 0f, -20f, -18f, 5f, 0f, 0f, -18f, 0f, 0f};
+
+    private static final float[] HP_APP_OP_KT = {0f, 0.21f, 0.235f, 0.575f, 0.60f, 1f};
+    private static final float[] HP_APP_OP_V = {0f, 0f, 1f, 1f, 0f, 0f};
+    private static final float[] HP_APP_TR_KT = {
+            0f, 0.22f, 0.28f, 0.31f, 0.35f, 0.39f, 0.43f, 0.47f, 0.50f, 0.53f, 0.56f, 0.605f, 1f};
+    private static final float[] HP_APP_TR_V = {
+            0f, 0f, 0f, -4f, 0f, -82f, 0f, -76f, -18f, -76f, -18f, -76f, 18f, -76f, 18f, -76f,
+            0f, -90f, 0f, -76f, 0f, -76f, 0f, -2f, 0f, -2f};
+    private static final float[] HP_APP_ROT_KT = {0f, 0.31f, 0.35f, 0.39f, 0.43f, 0.47f, 0.50f, 0.53f, 1f};
+    private static final float[] HP_APP_ROT_V = {0f, 0f, -12f, -12f, 12f, 12f, -4f, 0f, 0f};
+    private static final float[] HP_APP_SC_KT = {
+            0f, 0.22f, 0.27f, 0.30f, 0.49f, 0.51f, 0.53f, 0.56f, 0.605f, 1f};
+    private static final float[] HP_APP_SC_V = {
+            0.18f, 0.18f, 0.18f, 0.18f, 0.40f, 0.44f, 0.41f, 0.41f, 0.41f, 0.41f,
+            0.37f, 0.46f, 0.41f, 0.41f, 0.41f, 0.41f, 0.16f, 0.16f, 0.16f, 0.16f};
+
+    private static final float[] HP_NEYE_KT = {0f, 0.655f, 0.67f, 0.845f, 0.86f, 1f};
+    private static final float[] HP_NEYE_V = {1f, 1f, 0f, 0f, 1f, 1f};
+    private static final float[] HP_EYE_KT = {
+            0f, 0.08f, 0.095f, 0.11f, 0.64f, 0.66f, 0.68f, 0.745f, 0.76f, 0.78f, 0.835f, 0.855f, 0.875f, 1f};
+    private static final float[] HP_EYE_V = {
+            1f, 1f, 0.06f, 1f, 1f, 0.04f, 1f, 1f, 0.06f, 1f, 1f, 0.04f, 1f, 1f};
+    private static final float[] HP_AEYE_KT = {0f, 0.66f, 0.695f, 0.72f, 1f};
+    private static final float[] HP_AEYE_V = {0.06f, 0.06f, 0.138f, 0.122f, 0.122f};
+
+    // ---- Keyframes: Animation 4 (Antenna Wi-Fi / Signal Sync, 9s) ----
+
+    private static final float[] SIG_OP_KT = {0f, 0.06f, 0.90f, 0.98f, 1f};
+    private static final float[] SIG_OP_V = {0f, 1f, 1f, 0f, 0f};
+
+    private static final float[] SIG_BW_STARTS = {0.14f, 0.22f, 0.30f};
+    private static final float[] SIG_WW_STARTS = {0.34f, 0.42f, 0.50f};
+
+    private static final float[] SIG_ROB_SC_KT = {0f, 0.05f, 0.09f, 0.61f, 0.64f, 0.68f, 0.72f, 1f};
+    private static final float[] SIG_ROB_SC_V = {
+            0.90f, 0.90f, 1.03f, 0.97f, 1f, 1f, 1f, 1f, 1.07f, 0.93f, 0.97f, 1.03f, 1f, 1f, 1f, 1f};
+
+    private static final float[] SIG_HEAD_KT = {0f, 0.09f, 0.14f, 0.58f, 0.63f, 0.69f, 0.74f, 0.84f, 1f};
+    private static final float[] SIG_HEAD_V = {0f, 0f, 8f, 8f, -3f, 4f, 0f, 0f, 0f};
+
+    private static final float[] SIG_EYE_KT = {
+            0f, 0.10f, 0.115f, 0.13f, 0.55f, 0.565f, 0.58f, 0.79f, 0.805f, 0.82f, 1f};
+    private static final float[] SIG_EYE_V = {1f, 1f, 0.05f, 1f, 1f, 0.05f, 1f, 1f, 0.05f, 1f, 1f};
+
+    private static final float[] SIG_LARM_KT = {0f, 0.12f, 0.18f, 0.60f, 0.64f, 0.70f, 0.76f, 1f};
+    private static final float[] SIG_LARM_V = {0f, 0f, 18f, 18f, 46f, 20f, 0f, 0f};
+    private static final float[] SIG_RARM_KT = SIG_LARM_KT;
+    private static final float[] SIG_RARM_V = {0f, 0f, -24f, -24f, -52f, -24f, 0f, 0f};
+
+    private static final float[] SIG_TIP_KT = {0f, 0.13f, 0.17f, 0.38f, 0.43f, 0.62f, 0.66f, 0.72f, 1f};
+    private static final float[] SIG_TIP_V = {0f, 0f, 0.95f, 0.85f, 0.15f, 0.15f, 1f, 0f, 0f};
+
+    private static final float[] SIG_APP_Y_KT = {0f, 0.33f, 0.37f, 0.41f, 0.60f, 0.64f, 0.69f, 1f};
+    private static final float[] SIG_APP_Y_V = {0f, 0f, -14f, 0f, 0f, -20f, 0f, 0f};
+    private static final float[] SIG_APP_ROT_KT = {0f, 0.33f, 0.37f, 0.41f, 0.45f, 0.60f, 0.64f, 0.69f, 1f};
+    private static final float[] SIG_APP_ROT_V = {0f, 0f, -12f, 10f, 0f, 0f, -10f, 0f, 0f};
+    private static final float[] SIG_APP_SC_KT = {0f, 0.60f, 0.64f, 0.69f, 1f};
+    private static final float[] SIG_APP_SC_V = {0.50f, 0.50f, 0.56f, 0.50f, 0.50f};
+
+    private static final float[] SIG_DOT_OP_KT = {0f, 0.59f, 0.62f, 0.84f, 0.90f, 1f};
+    private static final float[] SIG_DOT_OP_V = {0f, 0f, 1f, 1f, 0f, 0f};
+    private static final float[] SIG_DOT_R_KT = {
+            0f, 0.60f, 0.63f, 0.67f, 0.72f, 0.76f, 0.81f, 0.86f, 0.90f, 1f};
+    private static final float[] SIG_DOT_R_V = {0f, 0f, 14f, 9.5f, 11.5f, 9f, 11f, 6f, 0f, 0f};
+    private static final float[] SIG_HALO_R_KT = {0f, 0.60f, 0.64f, 0.76f, 0.88f, 1f};
+    private static final float[] SIG_HALO_R_V = {0f, 0f, 44f, 34f, 0f, 0f};
+    private static final float[] SIG_RING_OP_KT = {0f, 0.62f, 0.65f, 0.79f, 0.84f, 1f};
+    private static final float[] SIG_RING_OP_V = {0f, 0f, 0.8f, 0.1f, 0f, 0f};
+    private static final float[] SIG_RING_R_KT = {0f, 0.62f, 0.76f, 0.84f, 1f};
+    private static final float[] SIG_RING_R_V = {0f, 10f, 56f, 72f, 72f};
+
+    // ---- Keyframes: Animation 5 (Sleepy Boot / Wake-Up Boop, 10s) ----
+
+    private static final float[] SLP_OP_KT = {0f, 0.06f, 0.92f, 0.99f, 1f};
+    private static final float[] SLP_OP_V = {0f, 1f, 1f, 0f, 0f};
+
+    private static final String[] SLP_Z_TEXT = {"z", "Z", "z"};
+    private static final float[] SLP_Z_SIZE = {24f, 32f, 22f};
+    private static final int[] SLP_Z_COLOR = {0xFF9BC9FF, 0xFFC9E3FF, WHITE};
+
+    private static final float[] SLP_RY_KT = {0f, 0.48f, 0.525f, 0.57f, 0.60f, 0.63f, 1f};
+    private static final float[] SLP_RY_V = {40f, 40f, 4f, 44f, 38f, 40f, 40f};
+    private static final float[] SLP_RX_KT = {0f, 0.46f, 0.50f, 0.56f, 0.82f, 0.90f, 1f};
+    private static final float[] SLP_RX_V = {-14f, -14f, -24f, -14f, -14f, -14f, -14f};
+
+    private static final float[] SLP_ROB_SC_KT = {0f, 0.06f, 0.47f, 0.495f, 0.525f, 0.565f, 0.60f, 1f};
+    private static final float[] SLP_ROB_SC_V = {
+            0.80f, 0.80f, 0.86f, 0.86f, 0.86f, 0.86f, 0.94f, 0.78f,
+            0.78f, 0.96f, 0.92f, 0.80f, 0.86f, 0.86f, 0.86f, 0.86f};
+
+    private static final float[] SLP_HEAD_KT = {
+            0f, 0.12f, 0.24f, 0.36f, 0.46f, 0.50f, 0.54f, 0.58f, 0.62f, 0.68f, 0.84f, 0.90f, 1f};
+    private static final float[] SLP_HEAD_V = {
+            -3f, -7f, -2f, -8f, -4f, 15f, -4f, 3f, 0f, 5f, 4f, -3f, -3f};
+
+    private static final float[] SLP_AWAKE_KT = {0f, 0.485f, 0.495f, 0.855f, 0.875f, 1f};
+    private static final float[] SLP_AWAKE_V = {0f, 0f, 1f, 1f, 0f, 0f};
+    private static final float[] SLP_EYE_SY_KT = {
+            0f, 0.49f, 0.53f, 0.59f, 0.62f, 0.64f, 0.655f, 0.675f, 0.70f, 0.715f, 0.735f, 1f};
+    private static final float[] SLP_EYE_SY_V = {
+            1f, 1.48f, 1.42f, 1.0f, 1.0f, 0.06f, 1.0f, 1.0f, 0.06f, 1.0f, 1.0f, 1.0f};
+    private static final float[] SLP_EYE_DX_KT = {0f, 0.56f, 0.61f, 0.82f, 0.87f, 1f};
+    private static final float[] SLP_EYE_DX_V = {0f, 0f, 11f, 10f, 0f, 0f};
+    private static final float[] SLP_EYE_DY_KT = {0f, 0.56f, 0.61f, 0.82f, 0.87f, 1f};
+    private static final float[] SLP_EYE_DY_V = {0f, 0f, 5f, 4f, 0f, 0f};
+
+    private static final float[] SLP_LARM_KT = {0f, 0.48f, 0.525f, 0.59f, 0.64f, 1f};
+    private static final float[] SLP_LARM_V = {2f, 2f, 62f, 14f, 0f, 0f};
+    private static final float[] SLP_RARM_KT = {
+            0f, 0.48f, 0.525f, 0.59f, 0.66f, 0.71f, 0.745f, 0.78f, 0.815f, 0.86f, 1f};
+    private static final float[] SLP_RARM_V = {
+            -2f, -2f, -66f, -12f, 0f, -138f, -110f, -136f, -112f, -2f, -2f};
+
+    private static final float[] SLP_SP_OP_KT = {0f, 0.49f, 0.515f, 0.57f, 0.61f, 1f};
+    private static final float[] SLP_SP_OP_V = {0f, 0f, 1f, 0.8f, 0f, 0f};
+    private static final float[] SLP_SP_SC_KT = {0f, 0.49f, 0.53f, 0.61f, 1f};
+    private static final float[] SLP_SP_SC_V = {0.7f, 0.7f, 1.05f, 1.12f, 1.12f};
+
+    private static final float[] SLP_APP_OP_KT = {0f, 0.31f, 0.35f, 0.92f, 0.98f, 1f};
+    private static final float[] SLP_APP_OP_V = {0f, 0f, 1f, 1f, 0f, 0f};
+    private static final float[] SLP_AX_KT = {0f, 0.33f, 0.48f, 0.515f, 0.56f, 0.74f, 1f};
+    private static final float[] SLP_AX_V = {230f, 230f, 122f, 144f, 132f, 132f, 132f};
+    private static final float[] SLP_AY_KT = {0f, 0.48f, 0.51f, 0.55f, 0.72f, 0.76f, 0.80f, 1f};
+    private static final float[] SLP_AY_V = {66f, 66f, 46f, 66f, 66f, 42f, 66f, 66f};
+    private static final float[] SLP_AROT_KT = {0f, 0.33f, 0.48f, 0.52f, 0.56f, 1f};
+    private static final float[] SLP_AROT_V = {-540f, -540f, -14f, 16f, 0f, 0f};
+    private static final float[] SLP_ASC_KT = {0f, 0.475f, 0.495f, 0.52f, 1f};
+    private static final float[] SLP_ASC_V = {
+            0.40f, 0.40f, 0.40f, 0.40f, 0.45f, 0.35f, 0.40f, 0.40f, 0.40f, 0.40f};
 }
