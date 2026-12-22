@@ -56,6 +56,35 @@ public class BootStatsTest {
             throw new AssertionError("GPU host");
         if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", "--no-qos-nice", "--gpu", "@host")))
             throw new AssertionError("GPU host after a flag without a value");
+        for (String mode : new String[]{"activities", "always"}) {
+            if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", "--dynamic-island", mode, "--gpu", "@host")))
+                throw new AssertionError("GPU host after --dynamic-island " + mode);
+        }
+        for (String flag : new String[]{"--no-qos-nice", "--pacga-trap", "--avc-decoder", "--hevc-decoder"}) {
+            if (BootStats.optionWidth(flag) != 1) throw new AssertionError("optionWidth " + flag);
+        }
+        if (BootStats.optionWidth("--dynamic-island") != 2) throw new AssertionError("optionWidth --dynamic-island");
+        if (BootStats.dynamicIslandOverride(java.util.Collections.emptyList()) != null)
+            throw new AssertionError("no override");
+        if (!"activities".equals(BootStats.resolveDynamicIslandMode("activities", java.util.Collections.emptyList())))
+            throw new AssertionError("configured activities");
+        if (!"always".equals(BootStats.resolveDynamicIslandMode("always", java.util.Collections.emptyList())))
+            throw new AssertionError("configured always");
+        if (!"off".equals(BootStats.resolveDynamicIslandMode("invalid", java.util.Collections.emptyList())))
+            throw new AssertionError("invalid configured mode");
+        if (!"always".equals(BootStats.resolveDynamicIslandMode("off",
+                java.util.Arrays.asList("--dynamic-island", "activities", "--dynamic-island", "always"))))
+            throw new AssertionError("last override wins");
+        if (!"off".equals(BootStats.resolveDynamicIslandMode("always",
+                java.util.Arrays.asList("--dynamic-island", "off"))))
+            throw new AssertionError("--dynamic-island off overrides configured always");
+        if (!"off".equals(BootStats.resolveDynamicIslandMode("always",
+                java.util.Arrays.asList("--dynamic-island", "bogus"))))
+            throw new AssertionError("invalid override resolves to off");
+        if (BootStats.dynamicIslandOverride(java.util.Arrays.asList("--no-qos-nice", "--dynamic-island", "always")) == null)
+            throw new AssertionError("override after width-1 flag");
+        if (BootStats.dynamicIslandOverride(java.util.Arrays.asList("/bin/example", "--dynamic-island", "always")) != null)
+            throw new AssertionError("stop at guest executable");
         for (String[] command : new String[][]{
                 {"ikernel", "--no-qos-nice", "--only", "--gpu", "--refresh", "60"},
                 {"ikernel", "--only", "--no-qos-nice", "/bin/example", "--gpu", "socket"},

@@ -383,7 +383,10 @@ public final class SettingsActivity extends Activity {
             android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
             PhoneDisplay display = Device.phoneDisplay(this, prefs.getInt(PhoneDisplay.WIDTH, 390),
                     prefs.getInt(PhoneDisplay.SCALE, 3));
-            return base + " · " + display.points + " pt · " + display.scale + "×";
+            String summary = base + " · " + display.points + " pt · " + display.scale + "×";
+            if (!"off".equals(getSharedPreferences("panel", MODE_PRIVATE).getString(Kernel.DYNAMIC_ISLAND, "off")))
+                summary += " · " + getString(R.string.settings_dynamic_island);
+            return summary;
         }
         return base;
     }
@@ -464,6 +467,33 @@ public final class SettingsActivity extends Activity {
                     prefs.getBoolean(PhoneDisplay.PIXEL_PERFECT, false),
                     (button, checked) -> prefs.edit().putBoolean(PhoneDisplay.PIXEL_PERFECT, checked).apply());
             ui.footer(screen, hint != null ? hint : getString(R.string.display_next_boot));
+
+            android.content.SharedPreferences panelPrefs = getSharedPreferences("panel", MODE_PRIVATE);
+            String islandLabel = getString(R.string.settings_dynamic_island);
+            String[] islandValues = {"off", "activities", "always"};
+            String[] islandLabels = {
+                    getString(R.string.settings_dynamic_island_off),
+                    getString(R.string.settings_dynamic_island_activities),
+                    getString(R.string.settings_dynamic_island_always)
+            };
+            String islandCurrent = panelPrefs.getString(Kernel.DYNAMIC_ISLAND, "off");
+            int islandIndex = 0;
+            for (int i = 0; i < islandValues.length; i++) {
+                if (islandValues[i].equals(islandCurrent)) {
+                    islandIndex = i;
+                    break;
+                }
+            }
+            LinearLayout islandGroup = group(islandLabel);
+            final int selectedIsland = islandIndex;
+            row(islandGroup, islandLabel, islandLabels[selectedIsland], v ->
+                    ui.choose(islandLabel, islandLabels, selectedIsland, which -> {
+                        String next = islandValues[which];
+                        if (next.equals(panelPrefs.getString(Kernel.DYNAMIC_ISLAND, "off"))) return;
+                        panelPrefs.edit().putString(Kernel.DYNAMIC_ISLAND, next).apply();
+                        render();
+                    }));
+            ui.footer(islandGroup, getString(R.string.settings_dynamic_island_detail));
         }
 
         LinearLayout bright = group(getString(R.string.panel_brightness));

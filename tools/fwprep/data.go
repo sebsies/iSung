@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,7 +23,7 @@ import (
 // a root that has booted (scripts/prepare-data.sh runs it before every boot from a
 // computer): what the system has made since is kept, except where it says otherwise.
 // lockscreen leaves the phone's lock screen as the firmware has it.
-func prepareData(root, ikernel string, lockscreen bool) error {
+func prepareData(root, ikernel string, lockscreen bool, islandFill string) error {
 	v := filepath.Join(root, "private/var")
 	// The xART gigalocker SEP makes at restore, named after the platform UUID (gethostuuid).
 	if err := os.MkdirAll(filepath.Join(root, "private/xarts"), 0o755); err != nil {
@@ -95,12 +96,16 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 	}
 	// The glass clock can disappear when Notification Centre settles, even with
 	// software rendering. Use SpringBoard's plain time style on both surfaces.
-	prefs := map[string]any{"SBDisallowGlassTime": true}
-	if !lockscreen {
-		prefs["SBDontLockEver"] = true
-	}
-	if err := writePlist(filepath.Join(managed, "com.apple.springboard.plist"), prefs); err != nil {
-		return err
+	if islandFill == "keep" {
+		if _, err := os.Lstat(filepath.Join(root, springBoardManagedRelPath)); !os.IsNotExist(err) {
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "fwprep: cannot stat SpringBoard managed preferences: %v\n", err)
+			}
+		} else if err := syncSpringBoardManagedPrefs(root, true, lockscreen, false); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot update SpringBoard managed preferences: %v\n", err)
+		}
+	} else if err := syncSpringBoardManagedPrefs(root, true, lockscreen, islandFill == "yes" && !isWatch(root)); err != nil {
+		fmt.Fprintf(os.Stderr, "fwprep: cannot update SpringBoard managed preferences: %v\n", err)
 	}
 	// An 8-bit framebuffer (BGRA). The firmware's display has extended colour
 	// (HasExtendedColorDisplay), so without this Core Animation composites into a deep one,
@@ -548,13 +553,145 @@ func clearSetAside(root string) {
 	}
 }
 
+const (
+	springBoardManagedRelPath = "private/var/Managed Preferences/mobile/com.apple.springboard.plist"
+	islandFillKey             = "SBAlwaysRenderSystemApertureFillOnGPU"
+)
+
+var guestMetaXattrs = [...]string{"user.idroid.mode", "user.idroid.owner"}
+
+// syncSpringBoardIslandFill updates SBAlwaysRenderSystemApertureFillOnGPU for `fwprep job`.
+func syncSpringBoardIslandFill(root string, fill bool) error {
+	return syncSpringBoardManagedPrefs(root, false, false, fill)
+}
+
+// syncSpringBoardManagedPrefs updates SpringBoard's managed preferences in place,
+// preserving unrelated keys, plist format, host mode, and guest xattrs (user.idroid.mode,
+// user.idroid.owner). When setLockscreen is true (fwprep data), SBDisallowGlassTime is
+// kept enabled and SBDontLockEver tracks !lockscreen. When setLockscreen is false
+// (fwprep job), missing, empty, or fill-only files left by an earlier build recover
+// SBDontLockEver and SBDisallowGlassTime so existing roots keep booting to the Home
+// Screen with the plain clock. Corrupt, symlinked, or non-dictionary files are left
+// untouched and reported.
+func syncSpringBoardManagedPrefs(root string, setLockscreen, lockscreen, fill bool) error {
+	path := filepath.Join(root, springBoardManagedRelPath)
+	info, err := os.Lstat(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		doc := map[string]any{"SBDisallowGlassTime": true}
+		if !setLockscreen || !lockscreen {
+			doc["SBDontLockEver"] = true
+		}
+		if fill {
+			doc[islandFillKey] = true
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		data, err := plist.Marshal(doc, plist.BinaryFormat)
+		if err != nil {
+			return err
+		}
+		return writeFileAtomicMode(path, data, 0o644)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s: not a regular file", springBoardManagedRelPath)
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|openNoFollowFlag, 0)
+	if err != nil {
+		return err
+	}
+	finfo, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	if !finfo.Mode().IsRegular() {
+		f.Close()
+		return fmt.Errorf("%s: not a regular file", springBoardManagedRelPath)
+	}
+	xattrs := readGuestMetaXattrs(int(f.Fd()))
+	raw, err := io.ReadAll(f)
+	f.Close()
+	if err != nil {
+		return err
+	}
+	var rootVal any
+	format, err := plist.Unmarshal(raw, &rootVal)
+	if err != nil {
+		return fmt.Errorf("%s: %w", springBoardManagedRelPath, err)
+	}
+	doc, ok := rootVal.(map[string]any)
+	if !ok {
+		return fmt.Errorf("%s: not a dictionary", springBoardManagedRelPath)
+	}
+	_, hasFill := doc[islandFillKey]
+	changed := false
+	if setLockscreen {
+		if v, ok := doc["SBDisallowGlassTime"].(bool); !ok || !v {
+			doc["SBDisallowGlassTime"] = true
+			changed = true
+		}
+		if lockscreen {
+			if _, ok := doc["SBDontLockEver"]; ok {
+				delete(doc, "SBDontLockEver")
+				changed = true
+			}
+		} else if v, ok := doc["SBDontLockEver"].(bool); !ok || !v {
+			doc["SBDontLockEver"] = true
+			changed = true
+		}
+	} else if len(doc) == 0 || (len(doc) == 1 && hasFill) {
+		// Recover files overwritten with only SBAlwaysRenderSystemApertureFillOnGPU.
+		doc["SBDontLockEver"] = true
+		doc["SBDisallowGlassTime"] = true
+		changed = true
+	}
+	if fill {
+		if v, ok := doc[islandFillKey].(bool); !ok || !v {
+			doc[islandFillKey] = true
+			changed = true
+		}
+	} else if hasFill {
+		delete(doc, islandFillKey)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	if len(doc) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if format != plist.BinaryFormat && format != plist.XMLFormat {
+		format = plist.BinaryFormat
+	}
+	data, err := plist.Marshal(doc, format)
+	if err != nil {
+		return err
+	}
+	mode := finfo.Mode().Perm()
+	if mode == 0 {
+		mode = 0o644
+	}
+	return writeFileAtomicWithXattrs(path, data, mode, xattrs)
+}
+
 func dataCmd(args []string) error {
 	fl := flag.NewFlagSet("data", flag.ExitOnError)
 	root := fl.String("root", "", "the root")
 	ikernel := fl.String("ikernel", "", "ikernel, which runs the firmware's newfs_apfs for the disk")
 	lockscreen := fl.Bool("lockscreen", false, "keep the phone's lock screen")
+	islandFill := fl.String("island-fill", "no", "yes, no, or keep: draw the idle Dynamic Island pill in SpringBoard")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
+		usage()
+	}
+	if *islandFill != "yes" && *islandFill != "no" && *islandFill != "keep" {
 		usage()
 	}
 	if b, err := os.ReadFile(filepath.Join(*root, "System/Library/CoreServices/SystemVersion.plist")); err == nil &&
@@ -564,7 +701,7 @@ func dataCmd(args []string) error {
 	if *ikernel == "" {
 		usage()
 	}
-	if err := prepareData(*root, *ikernel, *lockscreen); err != nil {
+	if err := prepareData(*root, *ikernel, *lockscreen, *islandFill); err != nil {
 		return err
 	}
 	clearSetAside(*root)

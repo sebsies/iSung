@@ -698,8 +698,12 @@ func ownJobs(root string, lds map[string]any) bool {
 func jobCmd(args []string) error {
 	fl := flag.NewFlagSet("job", flag.ExitOnError)
 	root := fl.String("root", "", "the root")
+	islandFill := fl.String("island-fill", "", "yes or no: draw the idle Dynamic Island pill in SpringBoard; empty: leave it")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
+		usage()
+	}
+	if *islandFill != "" && *islandFill != "yes" && *islandFill != "no" {
 		usage()
 	}
 	// macOS has its own offline launchd pruning (pruneMacLaunchd) and no iOS guest daemons,
@@ -755,6 +759,11 @@ func jobCmd(args []string) error {
 		// file must not prevent DNS registration or the CPU overlay refresh.
 		if err := syncWifiService(*root, true); err != nil {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot refresh Wi-Fi service: %v\n", err)
+		}
+		if *islandFill != "" {
+			if err := syncSpringBoardIslandFill(*root, *islandFill == "yes"); err != nil {
+				fmt.Fprintf(os.Stderr, "fwprep: cannot set Dynamic Island fill: %v\n", err)
+			}
 		}
 	}
 	if err := ensureOwnJobs(*root); err != nil {

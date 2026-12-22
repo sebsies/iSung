@@ -46,13 +46,14 @@ final class BootStats {
 
     synchronized void endRestart() { restarting = false; }
 
-    // 解码开关由 Kernel 单独提取。其余选项中 --no-qos-nice 不带值，不能跳过下一项。
+    // 解码开关由 Kernel 单独提取。其余选项中 --no-qos-nice / --pacga-trap 等不带值，不能跳过下一项。
     static int optionWidth(String arg) {
-        return "--no-qos-nice".equals(arg) ? 1 : 2;
+        return "--no-qos-nice".equals(arg) || "--pacga-trap".equals(arg)
+                || "--avc-decoder".equals(arg) || "--hevc-decoder".equals(arg) ? 1 : 2;
     }
 
-    // ikernel takes option/value pairs up to the guest executable (kernel/main.cpp).
-    // The only exception is --no-qos-nice, which takes no value.
+    // ikernel takes option/value pairs up to the guest executable (kernel/main.cpp),
+    // with the exceptions listed in optionWidth().
     static boolean requestsGpu(java.util.List<String> command) {
         boolean gpu = false;
         for (int i = 1; i + 1 < command.size(); ) {
@@ -63,6 +64,28 @@ final class BootStats {
             if ("--gpu".equals(option)) gpu = !value.isEmpty();
         }
         return gpu;
+    }
+
+    /** Last --dynamic-island mode in extra ikernel arguments, or null when not overridden. */
+    static String dynamicIslandOverride(java.util.List<String> extra) {
+        String mode = null;
+        for (int i = 0; i < extra.size(); ) {
+            String option = extra.get(i++);
+            if (!option.startsWith("-")) break;
+            int width = optionWidth(option);
+            if (width == 1) continue;
+            if (i + width - 1 > extra.size()) break;
+            if (width == 2 && "--dynamic-island".equals(option)) mode = extra.get(i);
+            i += width - 1;
+        }
+        return mode;
+    }
+
+    /** Effective Dynamic Island mode from the Settings value and any ikernel.args override. */
+    static String resolveDynamicIslandMode(String configured, java.util.List<String> extra) {
+        String override = dynamicIslandOverride(extra);
+        String mode = override != null ? override : configured;
+        return "activities".equals(mode) || "always".equals(mode) ? mode : "off";
     }
 
     synchronized boolean ended() {

@@ -24,6 +24,8 @@ final class Kernel {
     private static final String TAG = "iDroid";
     private static final long PANEL_GONE_MS = 5000;  // for a killed system's panel link to close
     static final String DEFAULT_SERIAL = "F2LXJ0NN0D27";
+    /** SharedPreferences ("panel") key for Dynamic Island mode: "off", "activities", or "always". */
+    static final String DYNAMIC_ISLAND = "dynamic_island_mode";
     private static final String DEFAULT_PAD_SERIAL = "F2LXJ0NN0J31";
     private static final String DEFAULT_MAC_SERIAL = "C02MAC00IDRD";
     static final int MAX_SERIAL_LENGTH = 32;
@@ -129,9 +131,14 @@ final class Kernel {
             cmd.add(WifiLink.socketPath(c).getPath());
         }
         // Read once so a change during startup takes effect on the next boot.
-        boolean camera = device != Device.PHONE || !safe && c.getSharedPreferences("panel", Context.MODE_PRIVATE)
-                .getBoolean(CameraLink.ENABLED, true);
-        GuestFiles.install(c, new File(home, "root"), camera);
+        android.content.SharedPreferences panelPrefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
+        boolean camera = device != Device.PHONE || !safe && panelPrefs.getBoolean(CameraLink.ENABLED, true);
+        String islandOverride = (!safe && device == Device.PHONE) ? BootStats.dynamicIslandOverride(extra) : null;
+        String islandMode = (!safe && device == Device.PHONE)
+                ? BootStats.resolveDynamicIslandMode(panelPrefs.getString(DYNAMIC_ISLAND, "off"), extra)
+                : "off";
+        boolean islandFill = "always".equals(islandMode);
+        GuestFiles.install(c, new File(home, "root"), camera, islandFill);
         syncAppliedSerial(home, bootSerial);
         // Hardware rendering, where the GPU's host starts.
         PhoneDisplay display = null;
@@ -156,6 +163,10 @@ final class Kernel {
             if (display != null && !extra.contains("--phone-display")) {
                 cmd.add("--phone-display");
                 cmd.add(display.spec());
+            }
+            if (!"off".equals(islandMode) && islandOverride == null) {
+                cmd.add("--dynamic-island");
+                cmd.add(islandMode);
             }
         } else if (device == Device.MAC) {
             int[] geom = Device.macPanelGeometry(c);

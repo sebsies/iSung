@@ -29,12 +29,12 @@ final class GuestFiles {
 
     private GuestFiles() { }
 
-    static void install(Context c, File root, boolean enableCamera) {
+    static void install(Context c, File root, boolean enableCamera, boolean islandFill) {
         Device device = Device.current(c);
         if (device == Device.MAC) {
             copy(c, "assets/audio-mac/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
             copy(c, "assets/daemons-mac/", new File(root, "usr/libexec"));
-            daemonJobs(c, root);
+            daemonJobs(c, root, null);
             timeZone(root, device);
             registry(c, root);
             return;
@@ -42,14 +42,14 @@ final class GuestFiles {
         if (!device.ios()) {  // the daemons and the driver are built for iOS
             // fwprep's part of an update all the same: its daemon lists and the cache's code
             // patches for a root an older build prepared (iDroid's own jobs it leaves out there).
-            daemonJobs(c, root);
+            daemonJobs(c, root, null);
             registry(c, root);
             return;
         }
         if (device == Device.PHONE) MicLink.prepare(c, root.getParentFile());
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copy(c, "assets/daemons/", new File(root, "usr/libexec"));
-        daemonJobs(c, root);
+        daemonJobs(c, root, device == Device.PHONE ? (islandFill ? "yes" : "no") : null);
         shallowFramebuffer(root);
         timeZone(root, device);
         registry(c, root);
@@ -188,7 +188,7 @@ final class GuestFiles {
      * a root needs (an older prune version, a missing stamp, iDroid's jobs, the guest daemons
      * present) and changes nothing where it is current, so it runs before every boot.
      */
-    private static void daemonJobs(Context c, File root) {
+    private static void daemonJobs(Context c, File root, String islandFill) {
         if (!new File(root, "System/Library/xpc/launchd.plist").exists()
                 && !new File(root, "System/Library/xpc/launchd.plist.orig").exists()) return;
         try {
@@ -197,7 +197,13 @@ final class GuestFiles {
                 Log.w(TAG, "no fwprep in this build: cannot register guest daemons");
                 return;
             }
-            Process p = new ProcessBuilder(fwprep.getPath(), "job", "-root", root.getPath())
+            java.util.List<String> command = new java.util.ArrayList<>(
+                    Arrays.asList(fwprep.getPath(), "job", "-root", root.getPath()));
+            if (islandFill != null) {
+                command.add("-island-fill");
+                command.add(islandFill);
+            }
+            Process p = new ProcessBuilder(command)
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))
                     .start();

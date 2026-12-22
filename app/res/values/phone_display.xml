@@ -10,4 +10,9 @@
     <string name="phone_points">%1$d pt wide · fewer points enlarge the interface</string>
     <string name="phone_next_boot">Saved. Force stop iSung in Android app settings and reopen it to apply. Default is 390 pt at 3×.</string>
     <string name="phone_quality_auto">Auto · 2× with Android Battery Saver at boot, otherwise 3×</string>
+    <string name="settings_dynamic_island">Dynamic Island</string>
+    <string name="settings_dynamic_island_off">Off</string>
+    <string name="settings_dynamic_island_activities">With Live Activities</string>
+    <string name="settings_dynamic_island_always">Always</string>
+    <string name="settings_dynamic_island_detail">iOS shows its own Dynamic Island where the iPhone 14 has its notch, sized to the interface. With Live Activities, the island appears only while one runs; Always also shows its pill when idle, as on an iPhone. Applies at the next iPhone boot.</string>
 </resources>

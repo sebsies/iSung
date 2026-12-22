@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -504,5 +505,199 @@ func TestClearSetAsideUndeletable(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "bb")); !os.IsNotExist(err) {
 		t.Errorf("the one after it is still there: %v", err)
+	}
+}
+
+func readSpringBoardPlist(t *testing.T, path string) (map[string]any, int) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var v any
+	format, err := plist.Unmarshal(raw, &v)
+	if err != nil {
+		t.Fatalf("unmarshal %s: %v", path, err)
+	}
+	doc, ok := v.(map[string]any)
+	if !ok {
+		t.Fatalf("%s: expected dict, got %T", path, v)
+	}
+	return doc, format
+}
+
+func TestSpringBoardManagedPrefs(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	disks := filepath.Join(base, "disks")
+	if err := os.MkdirAll(disks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(disks, "disk0s1"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sysDir := filepath.Join(root, "System/Library/CoreServices")
+	if err := os.MkdirAll(sysDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(filepath.Join(sysDir, "SystemVersion.plist"), map[string]any{
+		"ProductBuildVersion": "24B156",
+		"ProductVersion":      "27.2.1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, springBoardManagedRelPath)
+	purple := filepath.Join(root, "private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist")
+
+	// Missing plist recovery via fwprep job restores SBDontLockEver and SBDisallowGlassTime.
+	if err := syncSpringBoardIslandFill(root, false); err != nil {
+		t.Fatalf("sync missing (false): %v", err)
+	}
+	doc, format := readSpringBoardPlist(t, path)
+	if format != plist.BinaryFormat || doc["SBDontLockEver"] != true || doc["SBDisallowGlassTime"] != true || len(doc) != 2 {
+		t.Fatalf("missing recovery mismatch: format=%d doc=%#v", format, doc)
+	}
+	info1, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Repeating the same state is a no-op (file bytes and inode unchanged).
+	if err := syncSpringBoardIslandFill(root, false); err != nil {
+		t.Fatalf("sync noop: %v", err)
+	}
+	info2, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(info1, info2) {
+		t.Fatalf("expected noop to preserve existing file inode")
+	}
+
+	// Fill-only XML plist recovers SBDontLockEver and SBDisallowGlassTime while preserving XML format and mode.
+	xmlRaw, err := plist.Marshal(map[string]any{islandFillKey: true}, plist.XMLFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, xmlRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncSpringBoardIslandFill(root, true); err != nil {
+		t.Fatalf("sync fill-only recovery (true): %v", err)
+	}
+	doc, format = readSpringBoardPlist(t, path)
+	if format != plist.XMLFormat || doc[islandFillKey] != true || doc["SBDontLockEver"] != true ||
+		doc["SBDisallowGlassTime"] != true || len(doc) != 3 {
+		t.Fatalf("fill-only recovery mismatch: format=%d doc=%#v", format, doc)
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode not preserved: err=%v st=%v", err, st)
+	}
+
+	// Custom keys stay intact when toggling fill off, and XML format is kept.
+	doc["Custom"] = "keep"
+	customXML, err := plist.Marshal(doc, plist.XMLFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, customXML, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncSpringBoardIslandFill(root, false); err != nil {
+		t.Fatalf("sync toggle off with custom: %v", err)
+	}
+	doc, format = readSpringBoardPlist(t, path)
+	if format != plist.XMLFormat || doc["Custom"] != "keep" || doc["SBDontLockEver"] != true ||
+		doc["SBDisallowGlassTime"] != true || doc[islandFillKey] != nil {
+		t.Fatalf("toggle off mismatch: format=%d doc=%#v", format, doc)
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o640 {
+		t.Fatalf("mode 0640 not preserved: err=%v st=%v", err, st)
+	}
+
+	// dataCmd -island-fill yes sets fill while keeping Custom, SBDisallowGlassTime, and SBDontLockEver.
+	if err := dataCmd([]string{"-root", root, "-ikernel", "/nonexistent", "-island-fill", "yes"}); err != nil {
+		t.Fatalf("dataCmd -island-fill yes: %v", err)
+	}
+	doc, format = readSpringBoardPlist(t, path)
+	if format != plist.XMLFormat || doc["Custom"] != "keep" || doc[islandFillKey] != true ||
+		doc["SBDontLockEver"] != true || doc["SBDisallowGlassTime"] != true {
+		t.Fatalf("dataCmd -island-fill yes mismatch: format=%d doc=%#v", format, doc)
+	}
+
+	// dataCmd -island-fill keep leaves an existing plist untouched while still preparing Data files.
+	beforeKeep, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(purple)
+	if err := dataCmd([]string{"-root", root, "-ikernel", "/nonexistent", "-island-fill", "keep"}); err != nil {
+		t.Fatalf("dataCmd -island-fill keep: %v", err)
+	}
+	if afterKeep, _ := os.ReadFile(path); !bytes.Equal(afterKeep, beforeKeep) {
+		t.Fatalf("dataCmd -island-fill keep modified existing SpringBoard plist")
+	}
+	if _, err := os.Stat(purple); err != nil {
+		t.Fatalf("dataCmd -island-fill keep skipped Data volume preparation: %v", err)
+	}
+
+	// dataCmd -lockscreen removes SBDontLockEver and island fill while keeping Custom and SBDisallowGlassTime.
+	if err := dataCmd([]string{"-root", root, "-ikernel", "/nonexistent", "-lockscreen"}); err != nil {
+		t.Fatalf("dataCmd -lockscreen: %v", err)
+	}
+	doc, format = readSpringBoardPlist(t, path)
+	if format != plist.XMLFormat || doc["Custom"] != "keep" || doc["SBDisallowGlassTime"] != true ||
+		doc["SBDontLockEver"] != nil || doc[islandFillKey] != nil {
+		t.Fatalf("dataCmd -lockscreen mismatch: format=%d doc=%#v", format, doc)
+	}
+
+	// dataCmd -island-fill keep on a fresh root creates default plist with SBDontLockEver and SBDisallowGlassTime.
+	os.Remove(path)
+	if err := dataCmd([]string{"-root", root, "-ikernel", "/nonexistent", "-island-fill", "keep"}); err != nil {
+		t.Fatalf("dataCmd -island-fill keep (missing): %v", err)
+	}
+	doc, format = readSpringBoardPlist(t, path)
+	if format != plist.BinaryFormat || doc["SBDontLockEver"] != true || doc["SBDisallowGlassTime"] != true || len(doc) != 2 {
+		t.Fatalf("dataCmd -island-fill keep (missing) mismatch: format=%d doc=%#v", format, doc)
+	}
+
+	// Corrupt plist is rejected and left untouched.
+	corrupt := []byte("not a valid plist")
+	if err := os.WriteFile(path, corrupt, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncSpringBoardIslandFill(root, true); err == nil {
+		t.Fatalf("expected corrupt plist error")
+	}
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, corrupt) {
+		t.Fatalf("corrupt plist was modified")
+	}
+
+	// Symlink is rejected without touching its target or failing dataCmd.
+	outside := filepath.Join(t.TempDir(), "outside.plist")
+	outsideRaw, err := plist.Marshal(map[string]any{"Keep": "outside"}, plist.XMLFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outside, outsideRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(path)
+	if err := os.Symlink(outside, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := dataCmd([]string{"-root", root, "-ikernel", "/nonexistent", "-island-fill", "yes"}); err != nil {
+		t.Fatalf("dataCmd symlink should warn and succeed, got: %v", err)
+	}
+	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink was replaced: err=%v info=%v", err, info)
+	}
+	if got, _ := os.ReadFile(outside); !bytes.Equal(got, outsideRaw) {
+		t.Fatalf("symlink target was modified by dataCmd")
 	}
 }

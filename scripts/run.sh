@@ -48,7 +48,7 @@ if [ "${IDROID_TARGET:-shell}" = local ]; then
       case "$f" in *.dSYM) continue;; esac
       [ -f "$f" ] && cp "$f" "$D/root/usr/local/bin/"
     done
-    scripts/prepare-data.sh >/dev/null
+    IDROID_ISLAND_FILL="$(resolve_island_fill "$@")" scripts/prepare-data.sh >/dev/null
     if [ "${IDROID_PREPARE:-}" = only ]; then exit 0; fi
   else
     dkill
@@ -63,7 +63,7 @@ if [ "${IDROID_PREPARE:-}" != skip ]; then
     case "$f" in *.dSYM) continue;; esac
     adb push -q "$f" $D/root/usr/local/bin/ >/dev/null
   done
-  scripts/prepare-data.sh >/dev/null
+  IDROID_ISLAND_FILL="$(resolve_island_fill "$@")" scripts/prepare-data.sh >/dev/null
   if [ "${IDROID_PREPARE:-}" = only ]; then exit 0; fi
 else
   adb shell "sh $D/kill-guests.sh" || true

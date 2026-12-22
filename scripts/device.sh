@@ -94,3 +94,27 @@ if [ "${IDROID_TARGET:-shell}" = local ]; then
     dsh 'i=0; n=1; while [ $n -gt 0 ] && [ $i -lt 20 ]; do n=0; i=$((i+1)); for p in $(ps -o pid= -u $(id -u)); do for t in /proc/$p/task/*; do case "$(readlink $t/exe 2>/dev/null)" in "'"$IK"'"|"'"$IK"' (deleted)") kill -9 $p 2>/dev/null; n=$((n+1)); break;; esac; done; done; done' 2>/dev/null || true
   }
 fi
+
+# Resolve -island-fill (yes|no|keep) for `fwprep data` from ikernel CLI arguments.
+resolve_island_fill() {
+  _fill=no
+  while [ $# -gt 0 ]; do
+    _arg=$1
+    shift
+    case "$_arg" in
+      --scratch) echo keep; return 0 ;;
+      --dynamic-island)
+        [ $# -gt 0 ] || break
+        case "$1" in
+          always) _fill=yes ;;
+          activities) _fill=no ;;
+        esac
+        shift
+        ;;
+      --no-qos-nice|--pacga-trap|--avc-decoder|--hevc-decoder) ;;
+      -*) [ $# -gt 0 ] && shift ;;
+      *) break ;;
+    esac
+  done
+  echo "$_fill"
+}
