@@ -856,7 +856,7 @@ int main(int argc, char **argv) {
         if (n < 0 && errno != EINTR) return 1;  // launchd starts it again
         if (n > 0 && memchr(buf, 'U', n)) @autoreleasepool {
           if (!removeHelper(@"dev.idroid.install", @"Install.app"))
-            alert(@"iDroid", @"Could not uninstall the assistant.");
+            alert(@"iSung", @"Could not uninstall the assistant.");
         } else if (n > 0 && memchr(buf, 'C', n)) @autoreleasepool {
           openClipboard([NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace]);
         }

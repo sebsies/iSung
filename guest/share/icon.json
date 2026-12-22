@@ -1,16 +1,105 @@
 {
-  "fill": { "solid": "extended-srgb:1.000,1.000,1.000,1.000" },
+  "fill": {
+    "linear-gradient": [
+      "extended-srgb:0.25882,0.64706,1.00000,1.00000",
+      "extended-srgb:0.04314,0.22745,0.65882,1.00000"
+    ],
+    "orientation": {
+      "start": { "x": 0.13, "y": 0.09 },
+      "stop": { "x": 0.89, "y": 0.93 }
+    }
+  },
   "fill-specializations": [
-    { "appearance": "dark", "value": { "solid": "extended-srgb:0.000,0.000,0.000,1.000" } }
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.07059,0.18431,0.43137,1.00000",
+          "extended-srgb:0.02353,0.07059,0.19608,1.00000"
+        ],
+        "orientation": {
+          "start": { "x": 0.13, "y": 0.09 },
+          "stop": { "x": 0.89, "y": 0.93 }
+        }
+      }
+    }
   ],
-  "groups": [{
-    "layers": [{ "image-name": "Details.svg", "name": "Eyes and apple" }],
-    "specular": false,
-    "translucency": { "enabled": false, "value": 0 }
-  }, {
-    "layers": [{ "image-name": "Robot.svg", "name": "iDroid" }],
-    "specular": false,
-    "translucency": { "enabled": false, "value": 0 }
-  }],
+  "groups": [
+    {
+      "layers": [
+        {
+          "fill": {
+            "linear-gradient": [
+              "extended-srgb:0.16471,0.77647,1.00000,1.00000",
+              "extended-srgb:0.08627,0.45490,0.98039,1.00000"
+            ],
+            "orientation": {
+              "start": { "x": 0.53, "y": 0.36 },
+              "stop": { "x": 0.63, "y": 0.45 }
+            }
+          },
+          "image-name": "Leaf.svg",
+          "name": "Leaf"
+        },
+        {
+          "fill": {
+            "linear-gradient": [
+              "extended-srgb:0.11765,0.47059,1.00000,1.00000",
+              "extended-srgb:0.05098,0.26275,0.72941,1.00000"
+            ],
+            "orientation": {
+              "start": { "x": 0.38, "y": 0.45 },
+              "stop": { "x": 0.71, "y": 0.74 }
+            }
+          },
+          "image-name": "Apple.svg",
+          "name": "Apple"
+        }
+      ],
+      "specular": false,
+      "translucency": { "enabled": false, "value": 0 }
+    },
+    {
+      "layers": [
+        {
+          "fill": {
+            "linear-gradient": [
+              "extended-srgb:1.00000,1.00000,1.00000,1.00000",
+              "extended-srgb:0.90196,0.94118,1.00000,1.00000"
+            ],
+            "orientation": {
+              "start": { "x": 0.25, "y": 0.25 },
+              "stop": { "x": 0.85, "y": 0.85 }
+            }
+          },
+          "image-name": "FrontSquircle.svg",
+          "name": "Front squircle"
+        }
+      ],
+      "shadow": { "kind": "neutral", "opacity": 0.25 },
+      "specular": false,
+      "translucency": { "enabled": false, "value": 0 }
+    },
+    {
+      "layers": [
+        {
+          "fill": {
+            "linear-gradient": [
+              "extended-srgb:1.00000,1.00000,1.00000,0.45000",
+              "extended-srgb:0.79608,0.90196,1.00000,0.16000"
+            ],
+            "orientation": {
+              "start": { "x": 0.2, "y": 0.2 },
+              "stop": { "x": 0.8, "y": 0.8 }
+            }
+          },
+          "image-name": "BackSquircle.svg",
+          "name": "Back squircle"
+        }
+      ],
+      "specular": false,
+      "translucency": { "enabled": false, "value": 0 }
+    }
+  ],
   "supported-platforms": { "squares": ["iOS"] }
 }
