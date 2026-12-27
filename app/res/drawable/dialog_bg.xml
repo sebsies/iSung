@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The card behind every dialog: One UI 9 dark surface with subtle border and rounded corners.
-     The inset leaves room for the window's shadow, as the framework's own dialog background does. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- The card behind every dialog: adaptive One UI 8.5 / 9 surface with subtle hairline border
+     and 26dp corners. Compact 6dp inset keeps bottom-anchored dialogs close to the screen edges. -->
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:insetLeft="10dp"
-    android:insetTop="10dp"
-    android:insetRight="10dp"
-    android:insetBottom="10dp">
+    android:insetLeft="6dp"
+    android:insetTop="6dp"
+    android:insetRight="6dp"
+    android:insetBottom="6dp">
     <shape android:shape="rectangle">
         <solid android:color="@color/dialog_card" />
         <stroke android:width="1dp" android:color="@color/card_stroke" />

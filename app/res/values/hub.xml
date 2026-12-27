@@ -52,4 +52,12 @@
     <string name="settings_section_storage">Management</string>
     <string name="settings_section_hardware">Hardware</string>
     <string name="settings_section_support">Support &amp; feedback</string>
+
+    <!-- One UI 8.5 / 9 floating bottom dock and Settings search -->
+    <string name="settings_search_hint">Search settings</string>
+    <string name="settings_search_clear">Clear search</string>
+    <string name="settings_search_empty">No matching settings</string>
+    <string name="hub_dock_launch">Launch</string>
+    <string name="hub_dock_resume">Resume</string>
+    <string name="hub_dock_setup">Set up</string>
 </resources>

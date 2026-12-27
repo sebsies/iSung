@@ -6,7 +6,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -22,21 +21,25 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
-import android.widget.Switch;
 import android.widget.TextView;
 
 /**
- * The shared One UI 9 card-and-row kit used by HomeActivity, SettingsActivity, and SetupActivity.
- * Colours come from res/values/colors.xml so the whole app updates together.
+ * The shared One UI 8.5 / 9 card-and-row kit used by HomeActivity, SettingsActivity, and
+ * SetupActivity. All colors come from values/colors.xml (Light) and values-night/colors.xml
+ * (OLED Dark) so the whole app adapts together.
  */
 final class Ui {
     final Activity a;
-    final int bg, card, cardStroke, surfacePill, line, textPrimary, textSecondary, accent, ok, info, warn, error;
-    /** The One UI 9 card corner radius and minimum row height. */
+    final boolean isDark;
+    final int bg, card, cardStroke, surfacePill, line, textPrimary, textSecondary;
+    final int accent, accentContainer, ok, info, warn, error, dangerPill;
+    final int glassBarFill, glassBarStroke, switchTrackOff;
+    /** The One UI 8.5 / 9 card corner radius and minimum row height. */
     private final int radius, rowHeight;
 
     Ui(Activity a) {
         this.a = a;
+        isDark = OneUi.isDark(a);
         bg = a.getColor(R.color.bg);
         card = a.getColor(R.color.card);
         cardStroke = a.getColor(R.color.card_stroke);
@@ -45,16 +48,21 @@ final class Ui {
         textPrimary = a.getColor(R.color.text_primary);
         textSecondary = a.getColor(R.color.text_secondary);
         accent = a.getColor(R.color.accent);
+        accentContainer = a.getColor(R.color.accent_container);
         ok = a.getColor(R.color.ok);
         info = a.getColor(R.color.info);
         warn = a.getColor(R.color.warn);
         error = a.getColor(R.color.error);
-        radius = dp(26);
+        dangerPill = a.getColor(R.color.danger_pill);
+        glassBarFill = a.getColor(R.color.glass_bar_fill);
+        glassBarStroke = a.getColor(R.color.glass_bar_stroke);
+        switchTrackOff = a.getColor(R.color.switch_track_off);
+        radius = a.getResources().getDimensionPixelSize(R.dimen.card_corner);
         rowHeight = dp(58);
     }
 
     int dp(float v) {
-        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, a.getResources().getDisplayMetrics()));
+        return OneUi.dp(a, v);
     }
 
     /**
@@ -96,6 +104,8 @@ final class Ui {
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);
+        t.setTypeface(OneUi.font(400));
+        t.setLetterSpacing(0f);
         t.setLineSpacing(0, 1.18f);
         parent.addView(t);
         return t;
@@ -107,7 +117,9 @@ final class Ui {
         t.setText(words(s));
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);
-        t.setLineSpacing(0, 1.22f);
+        t.setTypeface(OneUi.font(400));
+        t.setLetterSpacing(0f);
+        t.setLineSpacing(0, 1.24f);
         parent.addView(t, wrap(top));
         return t;
     }
@@ -115,36 +127,33 @@ final class Ui {
     /** A grey paragraph under a card (the about and license pages). */
     void paragraph(LinearLayout parent, CharSequence s) {
         TextView t = label(parent, s, 14, textSecondary);
-        t.setPadding(dp(8), dp(14), dp(8), 0);
+        t.setPadding(dp(12), dp(14), dp(12), 0);
     }
 
-    // ---- One UI 9 visual primitives ----
+    // ---- One UI 8.5 / 9 visual primitives ----
 
-    /** A soft tinted squircle badge holding a crisp white 20dp vector icon. */
+    /** A rich 3D-tinted squircle badge holding a crisp white 20dp vector icon. */
     FrameLayout iconBadge(int iconRes, int badgeColor) {
         FrameLayout box = new FrameLayout(a);
-        GradientDrawable bgDrawable = new GradientDrawable();
-        bgDrawable.setColor(badgeColor);
-        bgDrawable.setCornerRadius(dp(12));
-        box.setBackground(bgDrawable);
+        box.setBackground(OneUi.badgeGradient(badgeColor, dp(13)));
         ImageView icon = new ImageView(a);
         icon.setImageResource(iconRes);
         icon.setColorFilter(Color.WHITE);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(20), dp(20));
         lp.gravity = Gravity.CENTER;
         box.addView(icon, lp);
-        LinearLayout.LayoutParams outer = new LinearLayout.LayoutParams(dp(36), dp(36));
+        LinearLayout.LayoutParams outer = new LinearLayout.LayoutParams(dp(38), dp(38));
         outer.setMarginEnd(dp(14));
         box.setLayoutParams(outer);
         return box;
     }
 
-    /** A soft tinted badge using a semi-transparent fill and matching tinted icon (e.g. danger rows). */
+    /** A soft tinted squircle badge using a translucent fill and matching tinted icon. */
     FrameLayout softIconBadge(int iconRes, int tintColor) {
         FrameLayout box = new FrameLayout(a);
         GradientDrawable bgDrawable = new GradientDrawable();
-        bgDrawable.setColor((tintColor & 0x00FFFFFF) | 0x26000000);
-        bgDrawable.setCornerRadius(dp(12));
+        bgDrawable.setColor((tintColor & 0x00FFFFFF) | (isDark ? 0x2A000000 : 0x1A000000));
+        bgDrawable.setCornerRadius(dp(13));
         box.setBackground(bgDrawable);
         ImageView icon = new ImageView(a);
         icon.setImageResource(iconRes);
@@ -152,25 +161,20 @@ final class Ui {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(20), dp(20));
         lp.gravity = Gravity.CENTER;
         box.addView(icon, lp);
-        LinearLayout.LayoutParams outer = new LinearLayout.LayoutParams(dp(36), dp(36));
+        LinearLayout.LayoutParams outer = new LinearLayout.LayoutParams(dp(38), dp(38));
         outer.setMarginEnd(dp(14));
         box.setLayoutParams(outer);
         return box;
     }
 
-    /** A One UI 9 pill switch matching the app's accent and surface palette. */
-    Switch styledSwitch(boolean on) {
-        Switch toggle = new Switch(a);
-        ColorStateList track = new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{accent, 0xFF3A3A42});
-        toggle.setTrackTintList(track);
-        toggle.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
+    /** A custom-drawn One UI 8.5 / 9 pill switch matching the active theme. */
+    OneUiSwitch styledSwitch(boolean on) {
+        OneUiSwitch toggle = new OneUiSwitch(a);
         toggle.setChecked(on);
         return toggle;
     }
 
-    /** A rounded ripple drawable with the given fill colour and corner radius in px. */
+    /** A rounded ripple drawable with adaptive ripple contrast for the given fill color. */
     RippleDrawable roundRipple(int radiusPx, int fillColor) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(fillColor);
@@ -178,19 +182,21 @@ final class Ui {
         GradientDrawable mask = new GradientDrawable();
         mask.setColor(Color.WHITE);
         mask.setCornerRadius(radiusPx);
-        return new RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), shape, mask);
+        return new RippleDrawable(ColorStateList.valueOf(OneUi.adaptiveRippleColor(fillColor)), shape, mask);
     }
 
-    /** A One UI 9 pill button with no elevation shadow animator. */
+    /** A One UI 8.5 / 9 pill button with tactile press-scale feedback. */
     Button pillButton(int fillColor, int textColor) {
         Button b = new Button(a);
         b.setAllCaps(false);
         b.setTextColor(textColor);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        b.setTypeface(OneUi.font(600));
+        b.setLetterSpacing(0f);
         b.setStateListAnimator(null);
-        b.setBackground(roundRipple(dp(28), fillColor));
+        b.setBackground(roundRipple(dp(26), fillColor));
         b.setPadding(dp(20), 0, dp(20), 0);
+        OneUi.pressable(b, 0.97f);
         return b;
     }
 
@@ -202,42 +208,37 @@ final class Ui {
     }
 
     /**
-     * The same card, its outline in {@code stroke} where that is not 0; otherwise a subtle
-     * 1dp card_stroke hairline for crisp separation on OLED black.
+     * The same 26dp card, outlined in {@code stroke} where non-zero; otherwise soft elevation in
+     * Light mode and a crisp hairline rim in OLED Dark mode.
      */
     LinearLayout card(LinearLayout body, String heading, int stroke) {
         if (heading != null) {
             TextView h = label(body, heading, 13, textSecondary);
-            h.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-            h.setPadding(dp(20), dp(22), dp(20), dp(8));
+            h.setTypeface(OneUi.font(600));
+            h.setLetterSpacing(0f);
+            h.setPadding(dp(20), dp(20), dp(20), dp(8));
         }
         LinearLayout g = new LinearLayout(a);
         g.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bgDrawable = new GradientDrawable();
-        bgDrawable.setColor(card);
-        bgDrawable.setCornerRadius(radius);
-        if (stroke != 0) bgDrawable.setStroke(dp(2), stroke);
-        else bgDrawable.setStroke(dp(1), cardStroke);
-        g.setBackground(bgDrawable);
-        g.setClipToOutline(true);
+        OneUi.applyCardSurface(g, card, stroke != 0 ? stroke : cardStroke, radius, stroke == 0);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(heading != null ? 0 : 16);
+        lp.topMargin = dp(heading != null ? 0 : 14);
         body.addView(g, lp);
         return g;
     }
 
     /**
-     * A One UI 9 category row: leading squircle icon badge, medium title, optional summary,
-     * and trailing chevron, with a divider aligned to the text column.
+     * A One UI 8.5 / 9 category row: leading 3D-tinted squircle icon badge, 17sp title,
+     * optional 14sp summary, and trailing chevron with an inset divider aligned to the text.
      */
     TextView categoryRow(LinearLayout group, int iconRes, int badgeColor, String label, String detail,
                          View.OnClickListener click) {
         return iconRow(group, iconBadge(iconRes, badgeColor), label, detail, textPrimary, click);
     }
 
-    /** A One UI 9 destructive/power row with a soft red icon badge and red title. */
+    /** A One UI 8.5 / 9 destructive/power row with a soft red icon badge and red title. */
     TextView dangerRow(LinearLayout group, int iconRes, String label, String detail,
                        View.OnClickListener click) {
         return iconRow(group, softIconBadge(iconRes, error), label, detail, error, click);
@@ -245,11 +246,11 @@ final class Ui {
 
     private TextView iconRow(LinearLayout group, View badge, String label, String detail,
                              int titleColor, View.OnClickListener click) {
-        separator(group, dp(70));
+        separator(group, dp(72));
         LinearLayout r = new LinearLayout(a);
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(dp(20), dp(14), dp(16), dp(14));
-        r.setMinimumHeight(dp(64));
+        r.setMinimumHeight(dp(66));
         if (click != null) {
             r.setBackground(ripple());
             r.setOnClickListener(click);
@@ -257,11 +258,11 @@ final class Ui {
         r.addView(badge);
         LinearLayout texts = new LinearLayout(a);
         texts.setOrientation(LinearLayout.VERTICAL);
-        TextView titleView = label(texts, label, 16, titleColor);
-        titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        TextView titleView = label(texts, label, 17, titleColor);
+        titleView.setTypeface(OneUi.font(500));
         TextView d = null;
         if (detail != null) {
-            d = label(texts, detail, 13, textSecondary);
+            d = label(texts, detail, 14, textSecondary);
             d.setPadding(0, dp(2), 0, 0);
         }
         r.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
@@ -281,7 +282,7 @@ final class Ui {
     /** An optional help message, opened independently of the row's action. */
     TextView row(LinearLayout group, String label, String detail, int help, View.OnClickListener click) {
         separator(group, dp(20));
-        LinearLayout r = createRow(label, detail, chevron(), dp(13), dp(16), click);
+        LinearLayout r = createRow(label, detail, chevron(), dp(14), dp(16), click);
         TextView d = detail != null ? (TextView) ((LinearLayout) r.getChildAt(0)).getChildAt(1) : null;
         if (help == 0) {
             group.addView(r);
@@ -313,7 +314,7 @@ final class Ui {
     void controlRow(LinearLayout group, String label, String detail, View control,
                     View.OnClickListener click) {
         separator(group, dp(20));
-        group.addView(createRow(label, detail, control, dp(11), dp(20), click));
+        group.addView(createRow(label, detail, control, dp(12), dp(20), click));
     }
 
     private LinearLayout createRow(String label, String detail, View trailing,
@@ -328,60 +329,74 @@ final class Ui {
         }
         LinearLayout texts = new LinearLayout(a);
         texts.setOrientation(LinearLayout.VERTICAL);
-        TextView titleView = label(texts, label, 16, textPrimary);
-        titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        TextView titleView = label(texts, label, 17, textPrimary);
+        titleView.setTypeface(OneUi.font(400));
         if (detail != null) {
-            TextView d = label(texts, detail, 13, textSecondary);
+            TextView d = label(texts, detail, 14, textSecondary);
             d.setPadding(0, dp(2), 0, 0);
         }
-        r.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        textLp.setMarginEnd(dp(12));
+        r.addView(texts, textLp);
         r.addView(trailing);
         return r;
     }
 
     /**
-     * A row that is on or off: the label and its explanation on the left, a One UI 9 switch on
-     * the right, and a tap anywhere on the row flipping it.
+     * A row that is on or off: the label and its explanation on the left, a One UI 8.5 / 9
+     * switch on the right, and a tap anywhere on the row flipping it.
      */
-    Switch switchRow(LinearLayout group, String label, String detail, boolean on,
-                     CompoundButton.OnCheckedChangeListener changed) {
-        Switch toggle = styledSwitch(on);
+    OneUiSwitch switchRow(LinearLayout group, String label, String detail, boolean on,
+                          CompoundButton.OnCheckedChangeListener changed) {
+        OneUiSwitch toggle = styledSwitch(on);
         toggle.setOnCheckedChangeListener(changed);
-        controlRow(group, label, detail, toggle, v -> toggle.toggle());
+        controlRow(group, label, detail, toggle, v -> toggle.performClick());
         return toggle;
     }
 
     /** A grey note at the foot of a card: what applies at the next boot, a default, a caveat. */
     void footer(LinearLayout card, CharSequence note) {
         TextView t = label(card, note, 13, textSecondary);
-        t.setPadding(dp(20), dp(2), dp(20), dp(16));
+        t.setPadding(dp(20), dp(4), dp(20), dp(16));
     }
 
-    /** A line of a check: a mark in the colour of the verdict, what was checked, the finding. */
+    /** A line of a check: a soft tinted badge in the verdict colour, label, and finding. */
     void check(LinearLayout body, CharSequence label, String finding, int color) {
         LinearLayout row = new LinearLayout(a);
+        row.setGravity(Gravity.TOP);
         TextView mark = new TextView(a);
         mark.setText(color == ok ? "✓" : color == error ? "✕" : color == info ? "i" : "!");
         mark.setTextColor(color);
-        mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        mark.setTypeface(Typeface.DEFAULT_BOLD);
-        mark.setMinWidth(dp(28));
-        row.addView(mark);
+        mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        mark.setTypeface(OneUi.font(700));
+        mark.setGravity(Gravity.CENTER);
+        GradientDrawable badge = new GradientDrawable();
+        badge.setShape(GradientDrawable.OVAL);
+        badge.setColor((color & 0x00FFFFFF) | (isDark ? 0x2B000000 : 0x1A000000));
+        mark.setBackground(badge);
+        LinearLayout.LayoutParams markLp = new LinearLayout.LayoutParams(dp(26), dp(26));
+        markLp.setMarginEnd(dp(12));
+        markLp.topMargin = dp(2);
+        row.addView(mark, markLp);
+
         LinearLayout words = new LinearLayout(a);
         words.setOrientation(LinearLayout.VERTICAL);
         TextView l = new TextView(a);
         l.setText(words(label));
         l.setTextColor(textPrimary);
         l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        l.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        l.setTypeface(OneUi.font(600));
         words.addView(l);
         TextView f = new TextView(a);
         f.setText(words(finding));
         f.setTextColor(color == ok ? textSecondary : color);
         f.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        f.setTypeface(OneUi.font(400));
+        f.setPadding(0, dp(2), 0, 0);
         words.addView(f);
         row.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        body.addView(row, wrap(dp(16)));
+        body.addView(row, wrap(dp(14)));
     }
 
     /**
@@ -394,7 +409,7 @@ final class Ui {
         r.setOrientation(LinearLayout.VERTICAL);
         r.setPadding(dp(20), dp(14), dp(20), dp(14));
         TextView l = label(r, title, 16, textPrimary);
-        l.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        l.setTypeface(OneUi.font(600));
         l.setText(words(title));
         if (detail != null) {
             TextView d = label(r, detail, 14, warn);
@@ -404,36 +419,35 @@ final class Ui {
         group.addView(r);
     }
 
-    /** A block of code: monospaced, selectable, on the card's own colour. */
+    /** A block of code: monospaced, selectable, on a soft rounded card. */
     TextView code(LinearLayout parent, String s) {
         TextView t = new TextView(a);
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         t.setTextColor(textPrimary);
-        t.setLineSpacing(0, 1.25f);
-        t.setTypeface(Typeface.MONOSPACE);
+        t.setLineSpacing(0, 1.28f);
+        t.setTypeface(android.graphics.Typeface.MONOSPACE);
         t.setTextIsSelectable(true);
         GradientDrawable bgDrawable = new GradientDrawable();
         bgDrawable.setColor(card);
-        bgDrawable.setStroke(dp(1), cardStroke);
-        bgDrawable.setCornerRadius(dp(14));
+        bgDrawable.setStroke(Math.max(1, dp(0.75f)), cardStroke);
+        bgDrawable.setCornerRadius(dp(16));
         t.setBackground(bgDrawable);
         t.setPadding(dp(14), dp(12), dp(14), dp(12));
         parent.addView(t, wrap(dp(12)));
         return t;
     }
 
-    /** A bar of progress, from 0 to 1000 (a permille), added to {@code parent}. */
+    /** A rounded One UI pill progress bar, from 0 to 1000 (a permille), added to {@code parent}. */
     ProgressBar progress(LinearLayout parent, int top) {
         ProgressBar p = new ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal);
         p.setMax(1000);
-        p.setProgressTintList(ColorStateList.valueOf(accent));
-        p.setProgressBackgroundTintList(ColorStateList.valueOf(line));
+        OneUi.styleProgressBar(p, this);
         parent.addView(p, wrap(top));
         return p;
     }
 
-    // ---- buttons (One UI 9 pill style) ----
+    // ---- buttons (One UI 8.5 / 9 pill style) ----
 
     /** A secondary pill button: elevated surface pill with crisp primary text. */
     Button button(LinearLayout parent, String label, View.OnClickListener click) {
@@ -442,32 +456,36 @@ final class Ui {
         b.setAllCaps(false);
         b.setStateListAnimator(null);
         b.setOnClickListener(click);
-        b.setBackground(roundRipple(dp(24), surfacePill));
+        b.setBackground(roundRipple(dp(26), surfacePill));
         b.setTextColor(textPrimary);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        b.setMinimumHeight(dp(42));
-        b.setPadding(dp(18), 0, dp(18), 0);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        b.setTypeface(OneUi.font(600));
+        b.setLetterSpacing(0f);
+        b.setMinimumHeight(dp(44));
+        b.setPadding(dp(20), 0, dp(20), 0);
+        OneUi.pressable(b, 0.97f);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(8);
-        lp.rightMargin = dp(8);
+        lp.setMarginEnd(dp(8));
         parent.addView(b, lp);
         return b;
     }
 
-    /** The guide's forward button: filled One UI 9 blue pill with white bold text. */
+    /** The guide's forward button: filled One UI blue pill with white semibold text. */
     void primary(Button b) {
         b.setAllCaps(false);
         b.setStateListAnimator(null);
         b.setBackground(roundRipple(dp(26), accent));
         b.setTextColor(Color.WHITE);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        b.setTypeface(OneUi.font(600));
+        b.setLetterSpacing(0f);
         b.setMinHeight(dp(46));
-        b.setMinWidth(dp(128));
+        b.setMinWidth(dp(116));
         b.setPadding(dp(22), 0, dp(22), 0);
+        OneUi.pressable(b, 0.96f);
     }
 
     /** The guide's back button: flat pill ripple in secondary grey. */
@@ -477,9 +495,11 @@ final class Ui {
         b.setBackground(roundRipple(dp(24), Color.TRANSPARENT));
         b.setTextColor(textSecondary);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setTypeface(OneUi.font(500));
+        b.setLetterSpacing(0f);
         b.setMinHeight(dp(44));
         b.setPadding(dp(16), 0, dp(16), 0);
+        OneUi.pressable(b, 0.96f);
     }
 
     // ---- the pieces both screens reach for ----
@@ -510,45 +530,48 @@ final class Ui {
         chevron.setColorFilter(textSecondary);
         chevron.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(20), dp(20));
-        lp.setMarginStart(dp(8));
+        lp.setMarginStart(dp(6));
         chevron.setLayoutParams(lp);
         chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return chevron;
     }
 
     private Drawable ripple() {
-        int rippleColor = (textPrimary & 0x00FFFFFF) | 0x20000000;
+        int rippleColor = isDark ? 0x22FFFFFF : 0x16000000;
         return new RippleDrawable(ColorStateList.valueOf(rippleColor), null,
-                new ColorDrawable(textPrimary));
+                new ColorDrawable(Color.WHITE));
     }
 
-    // ---- the glass sheet (the install history, the guest quick actions) ----
+    // ---- frosted sheets (install history, guest quick actions) ----
 
-    /**
-     * The rounded sheet a dialog floats on: the palette's glass, a hairline round it.
-     */
-    GradientDrawable sheet(int radius) {
-        return glass(radius, a.getColor(R.color.glass_top), a.getColor(R.color.glass_bottom),
+    /** Adaptive Light/Dark rounded sheet used by InstallHistory. */
+    GradientDrawable sheet(int radiusPx) {
+        return glass(radiusPx, a.getColor(R.color.sheet_top), a.getColor(R.color.sheet_bottom),
+                a.getColor(R.color.sheet_line));
+    }
+
+    /** Dark frosted sheet kept for GuestQuickActions over the full-screen iOS panel. */
+    GradientDrawable darkGlassSheet(int radiusPx) {
+        return glass(radiusPx, a.getColor(R.color.glass_top), a.getColor(R.color.glass_bottom),
                 a.getColor(R.color.glass_line));
     }
 
-    /**
-     * A rounded sheet of the two colours (top then bottom): a tile, a card, a dialog's back.
-     */
-    static GradientDrawable glass(int radius, int top, int bottom) {
-        return glass(radius, top, bottom, 0x55ffffff);
+    /** A rounded sheet of the two colours (top then bottom): a tile, a card, a dialog's back. */
+    static GradientDrawable glass(int radiusPx, int top, int bottom) {
+        return glass(radiusPx, top, bottom, 0x55FFFFFF);
     }
 
-    private static GradientDrawable glass(int radius, int top, int bottom, int stroke) {
+    private static GradientDrawable glass(int radiusPx, int top, int bottom, int stroke) {
         GradientDrawable bgDrawable = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{top, bottom});
-        bgDrawable.setCornerRadius(radius);
+        bgDrawable.setCornerRadius(radiusPx);
         bgDrawable.setStroke(1, stroke);
         return bgDrawable;
     }
 
     /**
-     * A single-choice list on the app's own dark card, its chosen item in the accent's colour.
+     * A single-choice list on the app's bottom-anchored One UI dialog card, its chosen item
+     * tinted in the active accent color.
      */
     AlertDialog choose(CharSequence title, String[] labels, int checked, ChoiceChoice picked) {
         AlertDialog.Builder b = Dialogs.builder(a);

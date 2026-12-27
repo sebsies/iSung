@@ -65,6 +65,7 @@
             android:label="@string/settings_title"
             android:theme="@style/Theme.Idroid"
             android:taskAffinity="ios.isung.sebs.settings"
+            android:windowSoftInputMode="adjustResize|stateHidden"
             android:screenOrientation="portrait" />
         <activity
             android:name=".SetupActivity"

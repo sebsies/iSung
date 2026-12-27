@@ -18,13 +18,18 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageButton;
@@ -37,10 +42,14 @@ import android.window.OnBackInvokedDispatcher;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 
 /**
- * The app's settings organized into One UI 9 categories. A task of its own (AndroidManifest.xml),
- * so that opening it leaves iOS's where it is.
+ * The app's settings organized into One UI 8.5 / 9 categories with collapsible reachability
+ * headers, floating glass Back chrome, and a live bottom-anchored Search pill on the main page.
+ * A task of its own (AndroidManifest.xml), so that opening it leaves iOS's where it is.
  */
 public final class SettingsActivity extends Activity {
     static final String EXTRA_PAGE = "ios.isung.sebs.SETTINGS_PAGE";
@@ -58,20 +67,48 @@ public final class SettingsActivity extends Activity {
         MAC_DESKTOP
     }
 
+    private static final class SearchEntry {
+        final String title;
+        final String summary;
+        final String keywords;
+        final int iconRes;
+        final int badgeColor;
+        final boolean danger;
+        final Runnable open;
+
+        SearchEntry(String title, String summary, String keywords, int iconRes,
+                    int badgeColor, boolean danger, Runnable open) {
+            this.title = title;
+            this.summary = summary;
+            this.keywords = keywords == null ? "" : keywords;
+            this.iconRes = iconRes;
+            this.badgeColor = badgeColor;
+            this.danger = danger;
+            this.open = open;
+        }
+    }
+
     private Ui ui;
+    private OneUiScaffold scaffold;
     private int WHITE, GREY, GREEN, RED;  // the palette (Ui), under the names the code reads
     static final String SOURCE = "https://github.com/" + UpdateCheck.REPO;
 
     private Page page = Page.MAIN;
     private String textAsset;  // the TEXT page's: an asset of the APK (the licenses)
     private String hint;       // a choice just made, said under the card it belongs to
+    private String searchQuery = "";
     private boolean showDesktopSetup;
     private boolean resumedOnce;
     private boolean micEnabled;
     private boolean restartingMac;
     private String lastMacDisplayDesc = "";
-    private ImageButton back;
-    private TextView title;
+    private CharSequence pageTitle = "";
+    private View pageSubtitle;
+    private View pageHeaderIcon;
+    private LinearLayout searchBar;
+    private EditText searchInput;
+    private ImageButton searchClear;
+    private boolean bindingSearch;
     private LinearLayout body;
     private ScrollView scroll;
     private TextView logsDetail, desktopDetail, macTouchDetail;
@@ -165,50 +202,19 @@ public final class SettingsActivity extends Activity {
         GREY = ui.textSecondary;
         GREEN = ui.ok;
         RED = ui.error;
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(ui.bg);
-        root.setFitsSystemWindows(true);
 
-        LinearLayout bar = new LinearLayout(this);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(8), dp(8), dp(16), dp(4));
-        bar.setMinimumHeight(dp(56));
-        back = new ImageButton(this);
-        back.setImageResource(R.drawable.ic_oneui_back);
-        back.setColorFilter(WHITE);
-        back.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        back.setPadding(dp(10), dp(10), dp(10), dp(10));
-        back.setBackground(ui.roundRipple(dp(22), Color.TRANSPARENT));
-        back.setContentDescription(getString(R.string.back));
-        back.setTooltipText(getString(R.string.back));
-        back.setOnClickListener(v -> goBack());
-        bar.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        title = new TextView(this);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
-        title.setTextColor(WHITE);
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        title.setSingleLine();
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
-        titleLp.setMarginStart(dp(6));
-        bar.addView(title, titleLp);
-        root.addView(bar);
-
-        scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(18), dp(4), dp(18), dp(32));
-        scroll.addView(body);
-        ui.column(body);
-        root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
-        setContentView(root);
+        scaffold = new OneUiScaffold(this, ui, true);
+        scaffold.setBackAction(v -> goBack());
+        scroll = scaffold.scroll;
+        body = scaffold.body;
+        searchBar = buildSearchBar();
+        setContentView(scaffold);
 
         if (saved != null) {
             page = Page.valueOf(saved.getString("page", Page.MAIN.name()));
             textAsset = saved.getString("text");
             showDesktopSetup = saved.getBoolean("desktop_setup", false);
+            searchQuery = saved.getString("search_query", "");
         } else {
             String requested = getIntent().getStringExtra(EXTRA_PAGE);
             if (requested != null) {
@@ -219,6 +225,7 @@ public final class SettingsActivity extends Activity {
                 }
             }
         }
+        syncSearchField();
         if (Build.VERSION.SDK_INT >= 33) takeBack();
         render();
     }
@@ -229,6 +236,7 @@ public final class SettingsActivity extends Activity {
         out.putString("page", page.name());
         out.putString("text", textAsset);
         out.putBoolean("desktop_setup", showDesktopSetup);
+        out.putString("search_query", searchQuery);
     }
 
     @android.annotation.TargetApi(33)
@@ -243,6 +251,10 @@ public final class SettingsActivity extends Activity {
     }
 
     private void goBack() {
+        if (page == Page.MAIN && !searchQuery.isEmpty()) {
+            clearSearch();
+            return;
+        }
         switch (page) {
             case MAIN: finish(); return;
             case TEXT: go(Page.LICENSES); return;
@@ -253,16 +265,104 @@ public final class SettingsActivity extends Activity {
     }
 
     private void go(Page p) {
+        hideKeyboard();
         page = p;
         hint = null;  // a choice's note belongs to the page it was made on
         render();
-        scroll.scrollTo(0, 0);
+        scaffold.scrollToTop();
+    }
+
+    private LinearLayout buildSearchBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(16), 0, dp(8), 0);
+        bar.setMinimumHeight(dp(52));
+        bar.setBackground(OneUi.glassPill(this, dp(26)));
+        OneUi.applyGlassElevation(bar);
+
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.ic_oneui_search);
+        icon.setColorFilter(GREY);
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(20), dp(20));
+        iconLp.setMarginEnd(dp(10));
+        bar.addView(icon, iconLp);
+
+        searchInput = new EditText(this);
+        searchInput.setHint(R.string.settings_search_hint);
+        searchInput.setHintTextColor(GREY);
+        searchInput.setTextColor(WHITE);
+        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        searchInput.setTypeface(OneUi.font(400));
+        searchInput.setBackground(null);
+        searchInput.setSingleLine(true);
+        searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchInput.setPadding(0, dp(12), 0, dp(12));
+        searchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) {
+                if (bindingSearch) return;
+                searchQuery = s == null ? "" : s.toString();
+                if (searchClear != null) {
+                    searchClear.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+                }
+                if (page == Page.MAIN) renderMainBody();
+            }
+        });
+        bar.addView(searchInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        searchClear = new ImageButton(this);
+        searchClear.setImageResource(R.drawable.ic_oneui_close);
+        searchClear.setColorFilter(GREY);
+        searchClear.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        searchClear.setPadding(dp(10), dp(10), dp(10), dp(10));
+        searchClear.setBackground(ui.roundRipple(dp(18), Color.TRANSPARENT));
+        searchClear.setContentDescription(getString(R.string.settings_search_clear));
+        searchClear.setVisibility(View.GONE);
+        searchClear.setOnClickListener(v -> clearSearch());
+        bar.addView(searchClear, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        return bar;
+    }
+
+    private void syncSearchField() {
+        if (searchInput == null) return;
+        bindingSearch = true;
+        searchInput.setText(searchQuery);
+        searchInput.setSelection(searchQuery.length());
+        if (searchClear != null) {
+            searchClear.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        bindingSearch = false;
+    }
+
+    private void clearSearch() {
+        searchQuery = "";
+        syncSearchField();
+        hideKeyboard();
+        if (page == Page.MAIN) renderMainBody();
+    }
+
+    private void hideKeyboard() {
+        if (searchInput == null) return;
+        searchInput.clearFocus();
+        InputMethodManager imm = getSystemService(InputMethodManager.class);
+        if (imm != null) imm.hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
+    }
+
+    private void setPageTitle(int resId) {
+        pageTitle = getString(resId);
     }
 
     private void render() {
         body.removeAllViews();
         logsDetail = desktopDetail = macTouchDetail = lanDetail = null;
-        title.setVisibility(page == Page.MAIN ? View.INVISIBLE : View.VISIBLE);
+        pageTitle = "";
+        pageSubtitle = null;
+        pageHeaderIcon = null;
+        scaffold.setStartCollapsed(page == Page.TEXT);
+        scaffold.setBottomBar(page == Page.MAIN ? searchBar : null);
         switch (page) {
             case MAIN: main(); break;
             case CAT_DEVICE: catDevice(); break;
@@ -275,6 +375,7 @@ public final class SettingsActivity extends Activity {
             case TEXT: text(); break;
             case MAC_DESKTOP: macDesktop(); break;
         }
+        scaffold.setHeader(pageTitle, pageSubtitle, pageHeaderIcon);
     }
 
     // ---- the pages ----
@@ -292,7 +393,7 @@ public final class SettingsActivity extends Activity {
             render();
             if (!granted && results.length > 0 && !isFinishing() && !isDestroyed()
                     && !shouldShowRequestPermissionRationale(android.Manifest.permission.RECORD_AUDIO)) {
-                new AlertDialog.Builder(this).setTitle(R.string.mic_input).setMessage(R.string.mic_denied)
+                Dialogs.builder(this).setTitle(R.string.mic_input).setMessage(R.string.mic_denied)
                         .setNegativeButton(android.R.string.cancel, null)
                         .setPositiveButton(R.string.settings_title, (dialog, which) -> {
                             try {
@@ -307,37 +408,64 @@ public final class SettingsActivity extends Activity {
     }
 
     private void main() {
-        title.setText(R.string.settings_title);
+        setPageTitle(R.string.settings_title);
         Device current = Device.current(this);
-
-        // One UI 9 extended header inside the scroll container.
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.VERTICAL);
-        header.setPadding(dp(4), dp(8), dp(4), dp(14));
-        TextView bigTitle = label(header, getString(R.string.settings_title), 34, WHITE);
-        bigTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
 
         TextView chip = new TextView(this);
         chip.setText(current.name + " · " + current.system + " " + current.version);
         chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        chip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        chip.setTypeface(OneUi.font(500));
         chip.setTextColor(ui.accent);
         GradientDrawable chipBg = new GradientDrawable();
-        chipBg.setColor((ui.accent & 0x00FFFFFF) | 0x22000000);
+        chipBg.setColor(ui.accentContainer);
         chipBg.setCornerRadius(dp(12));
         chip.setBackground(chipBg);
-        chip.setPadding(dp(10), dp(4), dp(10), dp(4));
-        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        chipLp.topMargin = dp(8);
-        header.addView(chip, chipLp);
-        body.addView(header);
+        chip.setPadding(dp(12), dp(4), dp(12), dp(4));
+        pageSubtitle = chip;
 
         // Clean up any leftover deletion trash from an interrupted session.
         if (!deleting && Kernel.trash(this).exists())
             finishDeleting(null);
 
-        // Card 1: primary One UI 9 categories.
+        renderMainBody();
+    }
+
+    private void renderMainBody() {
+        body.removeAllViews();
+        Device current = Device.current(this);
+        String query = searchQuery == null ? "" : searchQuery.trim().toLowerCase(Locale.ROOT);
+        if (!query.isEmpty()) {
+            List<SearchEntry> matches = new ArrayList<>();
+            for (SearchEntry entry : buildSearchIndex(current)) {
+                String haystack = (entry.title + " " + (entry.summary == null ? "" : entry.summary)
+                        + " " + entry.keywords).toLowerCase(Locale.ROOT);
+                if (haystack.contains(query)) matches.add(entry);
+            }
+            if (matches.isEmpty()) {
+                TextView empty = label(body, getString(R.string.settings_search_empty), 15, GREY);
+                empty.setTypeface(OneUi.font(500));
+                empty.setGravity(Gravity.CENTER_HORIZONTAL);
+                empty.setPadding(dp(24), dp(48), dp(24), dp(48));
+                return;
+            }
+            LinearLayout card = group(null);
+            for (SearchEntry entry : matches) {
+                View.OnClickListener click = v -> {
+                    hideKeyboard();
+                    searchQuery = "";
+                    syncSearchField();
+                    entry.open.run();
+                };
+                if (entry.danger) {
+                    ui.dangerRow(card, entry.iconRes, entry.title, entry.summary, click);
+                } else {
+                    ui.categoryRow(card, entry.iconRes, entry.badgeColor, entry.title, entry.summary, click);
+                }
+            }
+            return;
+        }
+
+        // Card 1: primary One UI 8.5 / 9 categories.
         LinearLayout primary = group(null);
         String deviceSummary = current.name + " · " + current.system + " " + current.version;
         ui.categoryRow(primary, R.drawable.ic_oneui_device, getColor(R.color.badge_device),
@@ -376,6 +504,133 @@ public final class SettingsActivity extends Activity {
                 getString(R.string.settings_shutdown_all_detail), v -> confirmShutdownAll());
     }
 
+    private List<SearchEntry> buildSearchIndex(Device current) {
+        List<SearchEntry> list = new ArrayList<>();
+        int cDev = getColor(R.color.badge_device);
+        int cDisp = getColor(R.color.badge_display);
+        int cApps = getColor(R.color.badge_apps);
+        int cNav = getColor(R.color.badge_navigation);
+        int cDiag = getColor(R.color.badge_diagnostics);
+        int cAbout = getColor(R.color.badge_about);
+
+        list.add(new SearchEntry(getString(R.string.settings_cat_device),
+                current.name + " · " + current.system + " " + current.version,
+                "system switch device firmware safe mode", R.drawable.ic_oneui_device, cDev, false,
+                () -> go(Page.CAT_DEVICE)));
+        list.add(new SearchEntry(getString(R.string.settings_serial),
+                getString(R.string.settings_cat_device),
+                "serial number identity model", R.drawable.ic_oneui_device, cDev, false,
+                () -> go(Page.CAT_DEVICE)));
+        if (current == Device.MAC) {
+            list.add(new SearchEntry(getString(R.string.mac_desktop_title),
+                    desktopSummary(), "mac desktop scrcpy display trackpad keyboard",
+                    R.drawable.ic_oneui_device, cDev, false, () -> go(Page.MAC_DESKTOP)));
+        }
+        list.add(new SearchEntry(getString(R.string.settings_delete_system),
+                getString(R.string.settings_delete_system_detail),
+                "delete storage remove reset", R.drawable.ic_oneui_device, cDev, false,
+                () -> go(Page.CAT_DEVICE)));
+
+        list.add(new SearchEntry(getString(R.string.settings_cat_display),
+                displayCategorySummary(current),
+                "display graphics refresh hz resolution scale gpu turnip driver",
+                R.drawable.ic_oneui_display, cDisp, false, () -> go(Page.CAT_DISPLAY)));
+        list.add(new SearchEntry(getString(R.string.panel_brightness),
+                getString(R.string.panel_brightness_follow),
+                "brightness screen light dim", R.drawable.ic_oneui_display, cDisp, false,
+                () -> go(Page.CAT_DISPLAY)));
+        list.add(new SearchEntry(getString(R.string.settings_refresh),
+                getString(Gpu.RefreshMode.current(this).label),
+                "refresh rate fps 60 120 hz smooth", R.drawable.ic_oneui_display, cDisp, false,
+                () -> go(Page.CAT_DISPLAY)));
+        if (current == Device.PHONE) {
+            list.add(new SearchEntry(getString(R.string.settings_dynamic_island),
+                    getString(R.string.settings_cat_display),
+                    "dynamic island notch pill activities", R.drawable.ic_oneui_display, cDisp, false,
+                    () -> go(Page.CAT_DISPLAY)));
+        }
+        if (Gpu.carriesTurnip(this)) {
+            list.add(new SearchEntry(getString(R.string.settings_gpu_driver),
+                    getString(R.string.settings_advanced_graphics),
+                    "gpu vulkan turnip mesa driver graphics", R.drawable.ic_oneui_display, cDisp, false,
+                    () -> go(Page.CAT_DISPLAY)));
+        }
+
+        if (current.ios()) {
+            list.add(new SearchEntry(getString(R.string.ipa_pick),
+                    getString(R.string.ipa_pick_detail, current.system),
+                    "install ipa tipa app sideload", R.drawable.ic_oneui_apps, cApps, false,
+                    () -> go(Page.CAT_APPS)));
+            list.add(new SearchEntry(getString(R.string.folder_title),
+                    getString(R.string.folder_detail),
+                    "files folder share documents android", R.drawable.ic_oneui_apps, cApps, false,
+                    () -> go(Page.CAT_APPS)));
+            list.add(new SearchEntry(getString(R.string.ipa_history),
+                    getString(R.string.ipa_history_detail),
+                    "install history status", R.drawable.ic_oneui_apps, cApps, false,
+                    () -> go(Page.CAT_APPS)));
+            if (current == Device.PHONE) {
+                list.add(new SearchEntry(getString(R.string.clip_title),
+                        getString(R.string.clip_detail),
+                        "clipboard copy paste", R.drawable.ic_oneui_apps, cApps, false,
+                        () -> go(Page.CAT_APPS)));
+            }
+        }
+
+        if (current == Device.PHONE) {
+            list.add(new SearchEntry(getString(R.string.settings_cat_navigation),
+                    getString(R.string.settings_cat_nav_summary),
+                    "navigation quick button pip bar camera mic microphone",
+                    R.drawable.ic_oneui_navigation, cNav, false, () -> go(Page.CAT_NAVIGATION)));
+            list.add(new SearchEntry(getString(R.string.nav_button),
+                    getString(R.string.nav_button_detail),
+                    "floating quick actions assistive", R.drawable.ic_oneui_navigation, cNav, false,
+                    () -> go(Page.CAT_NAVIGATION)));
+            list.add(new SearchEntry(getString(R.string.settings_camera),
+                    getString(R.string.settings_camera_detail),
+                    "camera photo video lens", R.drawable.ic_oneui_navigation, cNav, false,
+                    () -> go(Page.CAT_NAVIGATION)));
+            list.add(new SearchEntry(getString(R.string.mic_input),
+                    getString(R.string.settings_section_hardware),
+                    "microphone audio voice record", R.drawable.ic_oneui_navigation, cNav, false,
+                    () -> go(Page.CAT_NAVIGATION)));
+        }
+
+        list.add(new SearchEntry(getString(R.string.settings_performance),
+                getString(R.string.settings_performance_detail),
+                "fps performance overlay hud stats", R.drawable.ic_oneui_diagnostics, cDiag, false,
+                () -> go(Page.CAT_DIAGNOSTICS)));
+        list.add(new SearchEntry(getString(R.string.settings_logs),
+                getString(R.string.settings_logs_detail),
+                "logs share bug report zip diagnostics", R.drawable.ic_oneui_diagnostics, cDiag, false,
+                () -> go(Page.CAT_DIAGNOSTICS)));
+        if (current.ios()) {
+            list.add(new SearchEntry(getString(R.string.net_check),
+                    getString(R.string.net_check_detail),
+                    "network wifi dns internet check", R.drawable.ic_oneui_diagnostics, cDiag, false,
+                    () -> go(Page.CAT_DIAGNOSTICS)));
+            list.add(new SearchEntry(getString(R.string.crashes_title),
+                    getString(R.string.crashes_detail),
+                    "crash log exit report", R.drawable.ic_oneui_diagnostics, cDiag, false,
+                    () -> go(Page.CAT_DIAGNOSTICS)));
+        }
+
+        list.add(new SearchEntry(getString(R.string.settings_cat_about),
+                getString(R.string.settings_version, version()),
+                "about version source github licenses", R.drawable.ic_oneui_about, cAbout, false,
+                () -> go(Page.ABOUT)));
+        list.add(new SearchEntry(getString(R.string.settings_licenses),
+                getString(R.string.settings_cat_about),
+                "open source gpl notices license", R.drawable.ic_oneui_about, cAbout, false,
+                () -> go(Page.LICENSES)));
+
+        list.add(new SearchEntry(getString(R.string.settings_shutdown_all),
+                getString(R.string.settings_shutdown_all_detail),
+                "power stop quit close exit shutdown", R.drawable.ic_oneui_power, 0, true,
+                this::confirmShutdownAll));
+        return list;
+    }
+
     private String displayCategorySummary(Device current) {
         Gpu.RefreshMode refresh = Gpu.RefreshMode.current(this);
         String base = getString(refresh.label);
@@ -392,7 +647,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void catDevice() {
-        title.setText(R.string.settings_cat_device);
+        setPageTitle(R.string.settings_cat_device);
         Device current = Device.current(this);
 
         LinearLayout systems = group(getString(R.string.settings_section_system));
@@ -450,7 +705,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void catDisplay() {
-        title.setText(R.string.settings_cat_display);
+        setPageTitle(R.string.settings_cat_display);
         Device current = Device.current(this);
 
         if (current == Device.PHONE) {
@@ -498,17 +753,14 @@ public final class SettingsActivity extends Activity {
 
         LinearLayout bright = group(getString(R.string.panel_brightness));
         android.widget.SeekBar brightness = new android.widget.SeekBar(this);
-        android.widget.Switch follow = WindowBrightness.controls(this, null, brightness);
-        follow.setText(null);
-        follow.setTrackTintList(new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{ui.accent, 0xFF3A3A42}));
-        follow.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
-        ui.controlRow(bright, getString(R.string.panel_brightness_follow), null, follow, null);
+        OneUiSwitch follow = WindowBrightness.controls(this, null, brightness);
+        ui.controlRow(bright, getString(R.string.panel_brightness_follow), null, follow,
+                v -> follow.performClick());
         LinearLayout.LayoutParams bar = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        bar.setMarginStart(dp(20));
-        bar.setMarginEnd(dp(20));
+        bar.setMarginStart(dp(12));
+        bar.setMarginEnd(dp(12));
+        bar.topMargin = dp(4);
         bar.bottomMargin = dp(16);
         bright.addView(brightness, bar);
 
@@ -532,7 +784,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void catApps() {
-        title.setText(R.string.settings_cat_apps);
+        setPageTitle(R.string.settings_cat_apps);
         Device current = Device.current(this);
         if (!current.ios()) {
             go(Page.MAIN);
@@ -555,7 +807,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void catNavigation() {
-        title.setText(R.string.settings_cat_navigation);
+        setPageTitle(R.string.settings_cat_navigation);
         Device current = Device.current(this);
         if (current != Device.PHONE) {
             go(Page.MAIN);
@@ -609,7 +861,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void catDiagnostics() {
-        title.setText(R.string.settings_cat_diagnostics);
+        setPageTitle(R.string.settings_cat_diagnostics);
         Device current = Device.current(this);
 
         LinearLayout checks = group(getString(R.string.settings_cat_diagnostics));
@@ -990,7 +1242,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void macDesktop() {
-        title.setText(R.string.mac_desktop_title);
+        setPageTitle(R.string.mac_desktop_title);
         MacDesktop.Config cfg = MacDesktopPrefs.load(this);
         int[] dm = currentTargetDisplayMetrics();
         Display ext = MacExternalDisplay.pickDisplay(this);
@@ -1172,10 +1424,10 @@ public final class SettingsActivity extends Activity {
         ui.footer(opts, getString(R.string.mac_desktop_footer));
     }
 
-    /** Secondary button placed inside a card (#1C1C1E): use black background so it stands out. */
+    /** Secondary button placed inside a card: use surfacePill for clean contrast in Light & Dark. */
     private Button cardButton(LinearLayout parent, String label, View.OnClickListener click) {
         Button b = ui.button(parent, label, click);
-        b.setBackgroundTintList(ColorStateList.valueOf(ui.bg));
+        b.setBackground(ui.roundRipple(dp(26), ui.surfacePill));
         return b;
     }
 
@@ -1186,7 +1438,7 @@ public final class SettingsActivity extends Activity {
         mark.setText("\u2022");
         mark.setTextColor(GREY);
         mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        mark.setTypeface(Typeface.DEFAULT_BOLD);
+        mark.setTypeface(OneUi.font(700));
         mark.setMinWidth(dp(28));
         row.addView(mark);
         LinearLayout words = new LinearLayout(this);
@@ -1195,19 +1447,20 @@ public final class SettingsActivity extends Activity {
         l.setText(heading);
         l.setTextColor(WHITE);
         l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        l.setTypeface(Typeface.DEFAULT_BOLD);
+        l.setTypeface(OneUi.font(600));
         words.addView(l);
         TextView f = new TextView(this);
         f.setText(detail);
         f.setTextColor(GREY);
         f.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        f.setTypeface(OneUi.font(400));
         words.addView(f);
         row.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         parent.addView(row, ui.wrap(dp(16)));
     }
 
     /**
-     * Renders a dark code block with an OS switcher (macOS | Windows | Linux) pinned to its
+     * Renders a code block with an OS switcher (macOS | Windows | Linux) pinned to its
      * top-right corner, plus Copy and Share actions below.
      */
     private void codeBlockWithOs(LinearLayout parent, String headerLabel, MacDesktop.HostOs selected,
@@ -1216,8 +1469,8 @@ public final class SettingsActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable boxBg = new GradientDrawable();
         boxBg.setColor(ui.bg);
-        boxBg.setCornerRadius(dp(10));
-        boxBg.setStroke(dp(1), ui.line);
+        boxBg.setCornerRadius(dp(14));
+        boxBg.setStroke(Math.max(1, dp(0.75f)), ui.line);
         box.setBackground(boxBg);
         box.setPadding(dp(12), dp(10), dp(12), dp(10));
         parent.addView(box, ui.wrap(dp(10)));
@@ -1235,7 +1488,7 @@ public final class SettingsActivity extends Activity {
         osTabs.setOrientation(LinearLayout.HORIZONTAL);
         GradientDrawable tabsBg = new GradientDrawable();
         tabsBg.setColor(ui.card);
-        tabsBg.setCornerRadius(dp(8));
+        tabsBg.setCornerRadius(dp(10));
         osTabs.setBackground(tabsBg);
         osTabs.setPadding(dp(2), dp(2), dp(2), dp(2));
 
@@ -1245,13 +1498,13 @@ public final class SettingsActivity extends Activity {
             pill.setText(os.label);
             pill.setSingleLine(true);
             pill.setTextSize(11);
-            pill.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            pill.setTextColor(active ? Color.BLACK : GREY);
-            pill.setPadding(dp(7), dp(4), dp(7), dp(4));
+            pill.setTypeface(OneUi.font(active ? 600 : 400));
+            pill.setTextColor(active ? Color.WHITE : GREY);
+            pill.setPadding(dp(8), dp(4), dp(8), dp(4));
             if (active) {
                 GradientDrawable pillBg = new GradientDrawable();
                 pillBg.setColor(ui.accent);
-                pillBg.setCornerRadius(dp(6));
+                pillBg.setCornerRadius(dp(8));
                 pill.setBackground(pillBg);
             }
             pill.setOnClickListener(v -> {
@@ -1476,7 +1729,7 @@ public final class SettingsActivity extends Activity {
             finish();
             return;
         }
-        new AlertDialog.Builder(this).setTitle(R.string.safe_start).setMessage(R.string.safe_detail)
+        Dialogs.builder(this).setTitle(R.string.safe_start).setMessage(R.string.safe_detail)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> {
                     if (startingSafe || deleting) return;
@@ -1546,11 +1799,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void about() {
-        title.setText(R.string.settings_cat_about);
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.VERTICAL);
-        head.setGravity(Gravity.CENTER_HORIZONTAL);
-        head.setPadding(0, dp(20), 0, dp(12));
+        setPageTitle(R.string.settings_cat_about);
         ImageView icon = new ImageView(this);
         icon.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
         GradientDrawable iconClip = new GradientDrawable();
@@ -1558,13 +1807,21 @@ public final class SettingsActivity extends Activity {
         iconClip.setColor(ui.card);
         icon.setBackground(iconClip);
         icon.setClipToOutline(true);
-        head.addView(icon, new LinearLayout.LayoutParams(dp(84), dp(84)));
-        TextView name = label(head, "iSung", 26, WHITE);
-        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        name.setPadding(0, dp(12), 0, 0);
-        name.setGravity(Gravity.CENTER_HORIZONTAL);
-        label(head, getString(R.string.settings_version, version()), 14, GREY).setGravity(Gravity.CENTER_HORIZONTAL);
-        body.addView(head);
+        icon.setLayoutParams(new ViewGroup.LayoutParams(dp(76), dp(76)));
+        if (!ui.isDark) icon.setElevation(dp(4));
+        pageHeaderIcon = icon;
+
+        TextView ver = new TextView(this);
+        ver.setText(getString(R.string.settings_version, version()));
+        ver.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        ver.setTypeface(OneUi.font(500));
+        ver.setTextColor(ui.accent);
+        GradientDrawable verBg = new GradientDrawable();
+        verBg.setColor(ui.accentContainer);
+        verBg.setCornerRadius(dp(12));
+        ver.setBackground(verBg);
+        ver.setPadding(dp(12), dp(4), dp(12), dp(4));
+        pageSubtitle = ver;
 
         paragraph(getString(R.string.about_body));
         LinearLayout g = group(null);
@@ -1576,7 +1833,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void licenses() {
-        title.setText(R.string.settings_licenses);
+        setPageTitle(R.string.settings_licenses);
         paragraph(getString(R.string.licenses_body));
         LinearLayout g = group(null);
         row(g, getString(R.string.licenses_gpl), "GPL-3.0-or-later", v -> showText("LICENSE"));
@@ -1603,7 +1860,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void text() {
-        title.setText("LICENSE".equals(textAsset) ? R.string.licenses_gpl : R.string.licenses_notices);
+        setPageTitle("LICENSE".equals(textAsset) ? R.string.licenses_gpl : R.string.licenses_notices);
         TextView t = label(body, reflow(readAsset(textAsset)), 13, WHITE);
         t.setTextIsSelectable(true);
     }

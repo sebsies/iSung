@@ -6,7 +6,6 @@ import android.content.SharedPreferences;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.SeekBar;
-import android.widget.Switch;
 
 /** Overrides only the panel's own window. No WRITE_SETTINGS or global changes. */
 final class WindowBrightness {
@@ -37,18 +36,18 @@ final class WindowBrightness {
         set(a.getWindow(), followsSystem(p) ? -1 : p.getInt(KEY, 50));
     }
 
-    static Switch controls(Activity a, Window overlay, SeekBar bar) {
+    static OneUiSwitch controls(Activity a, Window overlay, SeekBar bar) {
         SharedPreferences p = prefs(a);
         bar.setContentDescription(a.getString(R.string.panel_brightness));
         bar.setMax(100);
-        Switch follow = new Switch(bar.getContext()) {
+        OneUi.styleSeekBar(bar, new Ui(a));
+        OneUiSwitch follow = new OneUiSwitch(bar.getContext()) {
             @Override
             public void onWindowFocusChanged(boolean focused) {
                 super.onWindowFocusChanged(focused);
                 if (focused) refresh(a, overlay, this, bar);
             }
         };
-        follow.setText(R.string.panel_brightness_follow);
         follow.setOnCheckedChangeListener((button, checked) -> {
             if (checked == followsSystem(p)) return; // refresh() restores the saved state
             p.edit().putBoolean(FOLLOW, checked).apply();
@@ -68,12 +67,13 @@ final class WindowBrightness {
         return follow;
     }
 
-    private static void refresh(Activity a, Window overlay, Switch follow, SeekBar bar) {
+    private static void refresh(Activity a, Window overlay, OneUiSwitch follow, SeekBar bar) {
         SharedPreferences p = prefs(a);
         boolean system = followsSystem(p);
         int custom = p.getInt(KEY, 50);
         follow.setChecked(system);
         bar.setEnabled(!system);
+        bar.setAlpha(system ? 0.42f : 1f);
         bar.setProgress(custom);
         set(a.getWindow(), system ? -1 : custom);
         if (overlay != null) set(overlay, system ? -1 : custom);

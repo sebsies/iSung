@@ -7,14 +7,15 @@
         <item name="android:dialogTheme">@style/Idroid.Dialog</item>
     </style>
 
-    <!-- The settings and the first-run guide: black with the app's palette, and the app's own
-         dialog style. Widgets the screens create by hand (Switch, SeekBar, ProgressBar,
-         AlertDialog) take their colours from here, so none falls back to the system's accent. -->
-    <style name="Theme.Idroid" parent="@android:style/Theme.Material.NoActionBar">
+    <!-- One UI 8.5 / 9 Light base theme for HomeActivity, SettingsActivity, and SetupActivity.
+         Dark mode overrides Theme.Idroid in values-night/themes.xml. Light nav-bar icon tint is
+         applied in Java (OneUi.applyEdgeToEdge) so minSdkVersion 26 stays clean. -->
+    <style name="Theme.Idroid" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/bg</item>
         <item name="android:colorBackground">@color/bg</item>
-        <item name="android:statusBarColor">@color/bg</item>
-        <item name="android:navigationBarColor">@color/bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
         <item name="android:colorPrimary">@color/bg</item>
         <item name="android:colorPrimaryDark">@color/bg</item>
         <item name="android:colorAccent">@color/accent</item>

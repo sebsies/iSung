@@ -51,7 +51,7 @@ final class AndroidFolder {
 
     static void choose(Activity a, Device device) {
         String saved = prefs(a).getString(device.name(), null);
-        AlertDialog.Builder dialog = new AlertDialog.Builder(a, R.style.Idroid_Dialog)
+        AlertDialog.Builder dialog = Dialogs.builder(a)
                 .setTitle(R.string.folder_title)
                 .setMessage(saved == null ? R.string.folder_detail : R.string.folder_title)
                 .setPositiveButton(R.string.folder_choose, (d, i) -> {

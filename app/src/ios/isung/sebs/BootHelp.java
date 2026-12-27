@@ -78,7 +78,7 @@ final class BootHelp {
     private void inspect(BootStats boot) {
         if (!current(boot) || (dialog != null && dialog.isShowing())) return;
         confirming = false;
-        dialog = new AlertDialog.Builder(activity, R.style.Idroid_Dialog).setTitle(R.string.diag_title).setMessage("")
+        dialog = Dialogs.builder(activity).setTitle(R.string.diag_title).setMessage("")
                 .setNegativeButton(R.string.boot_wait, null)
                 .setNeutralButton(R.string.boot_hide, (d, w) -> {
                     if (current(boot)) { boot.dismissHelp(); hide(); }
@@ -90,7 +90,7 @@ final class BootHelp {
     private void confirm(BootStats boot) {
         if (!current(boot)) return;
         confirming = true;
-        dialog = new AlertDialog.Builder(activity, R.style.Idroid_Dialog).setTitle(R.string.nav_confirm_restart)
+        dialog = Dialogs.builder(activity).setTitle(R.string.nav_confirm_restart)
                 .setMessage(R.string.boot_confirm)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.boot_restart, (d, w) -> restart(boot)).show();

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <!-- One UI 8.5 / 9 OLED Dark palette matching values/colors.xml roles. -->
+    <color name="bg">#FF000000</color>
+    <color name="card">#FF17171A</color>
+    <color name="card_stroke">#18FFFFFF</color>
+    <color name="surface_pill">#FF25252C</color>
+    <color name="line">#1CFFFFFF</color>
+    <color name="text_primary">#FFFAFAFC</color>
+    <color name="text_secondary">#FF9999A2</color>
+    <color name="accent">#FF3E91FF</color>
+    <color name="accent_container">#263E91FF</color>
+    <color name="ok">#FF58DB9C</color>
+    <color name="info">#FF3E91FF</color>
+    <color name="warn">#FFFC9D4C</color>
+    <color name="error">#FFFF5E57</color>
+    <color name="danger_pill">#29FF5E57</color>
+
+    <!-- One UI 8.5 / 9 Switch tokens. -->
+    <color name="switch_track_off">#FF52525C</color>
+    <color name="switch_thumb">#FFFFFFFF</color>
+
+    <!-- Floating translucent glass bars and circular chrome buttons. -->
+    <color name="glass_bar_fill">#E21C1C22</color>
+    <color name="glass_bar_stroke">#24FFFFFF</color>
+
+    <!-- One UI 8.5 / 9 category icon badge colours. -->
+    <color name="badge_device">#FF3E91FF</color>
+    <color name="badge_display">#FF4F8BFF</color>
+    <color name="badge_apps">#FF2ED573</color>
+    <color name="badge_navigation">#FF8C6CFF</color>
+    <color name="badge_diagnostics">#FFFF9F43</color>
+    <color name="badge_about">#FF26C6DA</color>
+    <color name="badge_danger">#FFFF5E57</color>
+
+    <!-- Adaptive frosted sheet surface used by InstallHistory. -->
+    <color name="sheet_top">#F222242C</color>
+    <color name="sheet_bottom">#F816171D</color>
+    <color name="sheet_line">#24FFFFFF</color>
+
+    <!-- Dialog surface, body text, and filled input fields. -->
+    <color name="dialog_card">#FF1C1C22</color>
+    <color name="dialog_message">#FFD5D5DC</color>
+    <color name="dialog_input_fill">#FF26262E</color>
+</resources>

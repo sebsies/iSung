@@ -6,12 +6,14 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Display;
 import android.view.Gravity;
@@ -21,15 +23,13 @@ import android.widget.Button;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * Samsung One UI 9-styled launcher hub for iSung. Gives quick access to launch/resume the guest
- * OS, jump directly to Settings or Diagnostics, install IPA packages, run Setup, and inspect
- * host device state.
+ * One UI 8.5 / 9 launcher hub for iSung. Features a collapsible extended header, floating glass
+ * chrome, adaptive Light/OLED Dark surfaces, tactile 2x2 quick tiles, and a floating bottom
+ * action dock for one-handed access to launch, IPA installation, and Settings.
  */
 public final class HomeActivity extends Activity {
     static final String PREFS = "isung_hub";
@@ -37,6 +37,7 @@ public final class HomeActivity extends Activity {
     static final String EXTRA_STAY = "ios.isung.sebs.STAY_ON_HUB";
 
     private Ui ui;
+    private OneUiScaffold scaffold;
     private SharedPreferences hubPrefs;
     private SharedPreferences panelPrefs;
 
@@ -49,8 +50,9 @@ public final class HomeActivity extends Activity {
     private Button primaryAction;
     private LinearLayout runningActionsRow;
     private TextView refreshModeValue;
-    private Switch autoLaunchSwitch;
-    private Switch quickButtonSwitch;
+    private OneUiSwitch autoLaunchSwitch;
+    private OneUiSwitch quickButtonSwitch;
+    private TextView dockLaunchLabel;
     private boolean binding;
 
     @Override
@@ -78,97 +80,63 @@ public final class HomeActivity extends Activity {
     }
 
     private void buildUi() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(ui.bg);
-        scroll.setFillViewport(true);
-        scroll.setFitsSystemWindows(true);
+        scaffold = new OneUiScaffold(this, ui, true);
 
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(ui.dp(18), ui.dp(12), ui.dp(18), ui.dp(32));
-        scroll.addView(body, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        ui.column(body);
+        // Floating circular glass Settings button on top-right.
+        ImageButton gear = OneUi.floatingIconButton(this, R.drawable.ic_oneui_settings,
+                ui.textPrimary, getString(R.string.hub_settings_title), v -> openSettings(null));
+        scaffold.addRightAction(gear, ui.dp(44));
 
-        // Top toolbar: subtle version pill on the left, crisp Settings gear button on the right.
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        body.addView(topBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // Collapsible One UI 8.5 / 9 extended header: app icon + title + tagline + version pill.
+        ImageView appIcon = new ImageView(this);
+        appIcon.setImageResource(R.mipmap.ic_launcher);
+        GradientDrawable iconBg = new GradientDrawable();
+        iconBg.setCornerRadius(ui.dp(20));
+        iconBg.setColor(ui.card);
+        appIcon.setBackground(iconBg);
+        appIcon.setClipToOutline(true);
+        appIcon.setLayoutParams(new ViewGroup.LayoutParams(ui.dp(68), ui.dp(68)));
+        if (!ui.isDark) {
+            appIcon.setElevation(ui.dp(4));
+        }
 
-        TextView versionPill = new TextView(this);
-        versionPill.setText(UpdateCheck.currentVersion(this));
-        versionPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        versionPill.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        versionPill.setTextColor(ui.textSecondary);
-        GradientDrawable pillBg = new GradientDrawable();
-        pillBg.setColor(ui.card);
-        pillBg.setStroke(ui.dp(1), ui.cardStroke);
-        pillBg.setCornerRadius(ui.dp(14));
-        versionPill.setBackground(pillBg);
-        versionPill.setPadding(ui.dp(12), ui.dp(5), ui.dp(12), ui.dp(5));
-        topBar.addView(versionPill);
-
-        topBar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-
-        ImageButton gear = new ImageButton(this);
-        gear.setImageResource(R.drawable.ic_oneui_settings);
-        gear.setColorFilter(ui.textPrimary);
-        gear.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        gear.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10));
-        gear.setBackground(ui.roundRipple(ui.dp(22), Color.TRANSPARENT));
-        gear.setContentDescription(getString(R.string.hub_settings_title));
-        gear.setTooltipText(getString(R.string.hub_settings_title));
-        gear.setOnClickListener(v -> openSettings(null));
-        topBar.addView(gear, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
-
-        // One UI 9 extended header block: rounded app icon + bold title + tagline.
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        headerLp.topMargin = ui.dp(20);
-        headerLp.bottomMargin = ui.dp(22);
-        headerLp.setMarginStart(ui.dp(4));
-        body.addView(header, headerLp);
-
-        ImageView icon = new ImageView(this);
-        icon.setImageResource(R.mipmap.ic_launcher);
-        GradientDrawable iconClip = new GradientDrawable();
-        iconClip.setCornerRadius(ui.dp(18));
-        iconClip.setColor(ui.card);
-        icon.setBackground(iconClip);
-        icon.setClipToOutline(true);
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(ui.dp(64), ui.dp(64));
-        iconLp.setMarginEnd(ui.dp(16));
-        header.addView(icon, iconLp);
-
-        LinearLayout titleCol = new LinearLayout(this);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
-        header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-
-        TextView appTitle = new TextView(this);
-        appTitle.setText("iSung");
-        appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 34);
-        appTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        appTitle.setTextColor(ui.textPrimary);
-        titleCol.addView(appTitle);
+        LinearLayout subCol = new LinearLayout(this);
+        subCol.setOrientation(LinearLayout.VERTICAL);
+        subCol.setGravity(Gravity.CENTER_HORIZONTAL);
 
         TextView tagline = new TextView(this);
         tagline.setText(R.string.hub_tagline);
         tagline.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tagline.setTypeface(OneUi.font(400));
         tagline.setTextColor(ui.textSecondary);
-        titleCol.addView(tagline);
+        tagline.setGravity(Gravity.CENTER_HORIZONTAL);
+        subCol.addView(tagline);
 
-        // Hero status card: dynamic border tint, status chip, guest info, primary & power pills.
+        TextView versionPill = new TextView(this);
+        versionPill.setText(UpdateCheck.currentVersion(this));
+        versionPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        versionPill.setTypeface(OneUi.font(500));
+        versionPill.setTextColor(ui.accent);
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setColor(ui.accentContainer);
+        pillBg.setCornerRadius(ui.dp(12));
+        versionPill.setBackground(pillBg);
+        versionPill.setPadding(ui.dp(11), ui.dp(3), ui.dp(11), ui.dp(3));
+        LinearLayout.LayoutParams vpLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vpLp.topMargin = ui.dp(8);
+        subCol.addView(versionPill, vpLp);
+
+        scaffold.setHeader("iSung", subCol, appIcon);
+
+        LinearLayout body = scaffold.body;
+
+        // Hero status card: dynamic status tint, guest info, primary CTA pill & power controls.
         heroCard = new LinearLayout(this);
         heroCard.setOrientation(LinearLayout.VERTICAL);
         heroCard.setPadding(ui.dp(22), ui.dp(22), ui.dp(22), ui.dp(22));
-        LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        body.addView(heroCard, heroLp);
+        body.addView(heroCard, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         statusChip = new LinearLayout(this);
         statusChip.setOrientation(LinearLayout.HORIZONTAL);
@@ -184,12 +152,13 @@ public final class HomeActivity extends Activity {
 
         statusText = new TextView(this);
         statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        statusText.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        statusText.setTypeface(OneUi.font(600));
         statusChip.addView(statusText);
 
         deviceTitle = new TextView(this);
         deviceTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
-        deviceTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        deviceTitle.setTypeface(OneUi.font(600));
+        deviceTitle.setLetterSpacing(0f);
         deviceTitle.setTextColor(ui.textPrimary);
         LinearLayout.LayoutParams dtLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -198,6 +167,7 @@ public final class HomeActivity extends Activity {
 
         deviceSubtitle = new TextView(this);
         deviceSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        deviceSubtitle.setTypeface(OneUi.font(400));
         deviceSubtitle.setTextColor(ui.textSecondary);
         LinearLayout.LayoutParams dsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -226,17 +196,18 @@ public final class HomeActivity extends Activity {
         rbLp.setMarginEnd(ui.dp(8));
         runningActionsRow.addView(restartBtn, rbLp);
 
-        Button shutdownBtn = ui.pillButton(0xFF2D1B1E, ui.error);
+        Button shutdownBtn = ui.pillButton(ui.dangerPill, ui.error);
         shutdownBtn.setText(R.string.hub_shutdown);
         shutdownBtn.setOnClickListener(v -> confirmShutdown());
         LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(0, ui.dp(46), 1);
         runningActionsRow.addView(shutdownBtn, sbLp);
 
-        // 2x2 Quick Actions Grid (One UI 9 dashboard tiles).
+        // 2x2 Quick Actions Grid (One UI 8.5 / 9 squircle dashboard tiles).
         TextView quickHeading = new TextView(this);
         quickHeading.setText(R.string.hub_section_controls);
         quickHeading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        quickHeading.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        quickHeading.setTypeface(OneUi.font(600));
+        quickHeading.setLetterSpacing(0f);
         quickHeading.setTextColor(ui.textSecondary);
         quickHeading.setPadding(ui.dp(20), ui.dp(22), ui.dp(20), ui.dp(8));
         body.addView(quickHeading);
@@ -260,7 +231,7 @@ public final class HomeActivity extends Activity {
                 v -> openSettings("CAT_DIAGNOSTICS")), tileParams(false));
         body.addView(row2, row2Lp);
 
-        // Device & Preferences card.
+        // Device & Preferences grouped card.
         LinearLayout deviceCard = ui.card(body, getString(R.string.hub_section_device));
 
         ui.controlRow(deviceCard, getString(R.string.hub_device_host), null,
@@ -287,8 +258,67 @@ public final class HomeActivity extends Activity {
                     if (!binding) panelPrefs.edit().putBoolean(QuickButton.ENABLED, checked).apply();
                 });
 
-        setContentView(scroll);
+        scaffold.setBottomBar(buildFloatingDock());
+        setContentView(scaffold);
         refreshState();
+    }
+
+    /** Signature One UI 8.5 / 9 floating translucent bottom action dock. */
+    private LinearLayout buildFloatingDock() {
+        LinearLayout dock = new LinearLayout(this);
+        dock.setOrientation(LinearLayout.HORIZONTAL);
+        dock.setGravity(Gravity.CENTER_VERTICAL);
+        dock.setPadding(ui.dp(6), ui.dp(5), ui.dp(6), ui.dp(5));
+        dock.setBackground(OneUi.glassPill(this, ui.dp(32)));
+        OneUi.applyGlassElevation(dock);
+
+        LinearLayout launchTab = dockItem(R.drawable.ic_oneui_play,
+                getString(R.string.hub_dock_launch), true, v -> launchGuest());
+        dockLaunchLabel = (TextView) launchTab.getChildAt(1);
+        dock.addView(launchTab, new LinearLayout.LayoutParams(0, ui.dp(52), 1.15f));
+
+        dock.addView(dockItem(R.drawable.ic_oneui_install,
+                getString(R.string.hub_tile_install), false, v -> pickIpa()),
+                new LinearLayout.LayoutParams(0, ui.dp(52), 1f));
+
+        dock.addView(dockItem(R.drawable.ic_oneui_settings,
+                getString(R.string.hub_tile_settings), false, v -> openSettings(null)),
+                new LinearLayout.LayoutParams(0, ui.dp(52), 1f));
+
+        return dock;
+    }
+
+    private LinearLayout dockItem(int iconRes, String label, boolean highlighted,
+                                  View.OnClickListener click) {
+        LinearLayout item = new LinearLayout(this);
+        item.setOrientation(LinearLayout.VERTICAL);
+        item.setGravity(Gravity.CENTER);
+        item.setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(4));
+
+        int tint = highlighted ? ui.accent : ui.textPrimary;
+        int fill = highlighted ? ui.accentContainer : Color.TRANSPARENT;
+        item.setBackground(ui.roundRipple(ui.dp(26), fill));
+        item.setOnClickListener(click);
+        OneUi.pressable(item, 0.94f);
+
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(iconRes);
+        icon.setColorFilter(tint);
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        item.addView(icon, new LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)));
+
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tv.setTypeface(OneUi.font(highlighted ? 600 : 500));
+        tv.setTextColor(tint);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tvLp.topMargin = ui.dp(2);
+        item.addView(tv, tvLp);
+        return item;
     }
 
     private LinearLayout tileRow() {
@@ -308,28 +338,27 @@ public final class HomeActivity extends Activity {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(16));
-        tile.setMinimumHeight(ui.dp(92));
+        tile.setMinimumHeight(ui.dp(98));
         tile.setGravity(Gravity.CENTER_VERTICAL);
 
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(ui.card);
-        bg.setStroke(ui.dp(1), ui.cardStroke);
-        bg.setCornerRadius(ui.dp(22));
+        int radius = getResources().getDimensionPixelSize(R.dimen.tile_corner);
+        OneUi.applyCardSurface(tile, ui.card, ui.cardStroke, radius, true);
         GradientDrawable mask = new GradientDrawable();
         mask.setColor(Color.WHITE);
-        mask.setCornerRadius(ui.dp(22));
-        tile.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(0x28FFFFFF), bg, mask));
+        mask.setCornerRadius(radius);
+        int rippleColor = ui.isDark ? 0x22FFFFFF : 0x14000000;
+        tile.setForeground(new RippleDrawable(ColorStateList.valueOf(rippleColor), null, mask));
         tile.setOnClickListener(click);
+        OneUi.pressable(tile, 0.97f);
 
         View badge = ui.iconBadge(iconRes, badgeColor);
-        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(ui.dp(36), ui.dp(36));
-        tile.addView(badge, badgeLp);
+        tile.addView(badge, new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
 
         TextView tv = new TextView(this);
         tv.setText(label);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tv.setTypeface(OneUi.font(500));
+        tv.setLetterSpacing(0f);
         tv.setTextColor(ui.textPrimary);
         LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -345,14 +374,12 @@ public final class HomeActivity extends Activity {
         boolean running = !needsSetup && Kernel.isRunning();
         int statusColor = needsSetup ? ui.warn : (running ? ui.ok : ui.accent);
 
-        GradientDrawable heroBg = new GradientDrawable();
-        heroBg.setColor(ui.card);
-        heroBg.setCornerRadius(ui.dp(26));
-        heroBg.setStroke(ui.dp(1), (statusColor & 0x00FFFFFF) | 0x44000000);
-        heroCard.setBackground(heroBg);
+        int heroRadius = getResources().getDimensionPixelSize(R.dimen.card_corner);
+        int heroStroke = (statusColor & 0x00FFFFFF) | (ui.isDark ? 0x4A000000 : 0x38000000);
+        OneUi.applyCardSurface(heroCard, ui.card, heroStroke, heroRadius, true);
 
         GradientDrawable chipBg = new GradientDrawable();
-        chipBg.setColor((statusColor & 0x00FFFFFF) | 0x22000000);
+        chipBg.setColor((statusColor & 0x00FFFFFF) | (ui.isDark ? 0x26000000 : 0x18000000));
         chipBg.setCornerRadius(ui.dp(14));
         statusChip.setBackground(chipBg);
 
@@ -372,6 +399,10 @@ public final class HomeActivity extends Activity {
                 needsSetup ? R.string.hub_setup_action
                         : (running ? R.string.hub_resume : R.string.hub_launch),
                 d.system));
+        if (dockLaunchLabel != null) {
+            dockLaunchLabel.setText(needsSetup ? R.string.hub_dock_setup
+                    : (running ? R.string.hub_dock_resume : R.string.hub_dock_launch));
+        }
         runningActionsRow.setVisibility(running ? View.VISIBLE : View.GONE);
 
         Gpu.RefreshMode mode = Gpu.RefreshMode.current(this);
@@ -436,6 +467,7 @@ public final class HomeActivity extends Activity {
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tv.setTypeface(OneUi.font(400));
         tv.setTextColor(ui.textSecondary);
         return tv;
     }

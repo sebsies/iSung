@@ -22,6 +22,7 @@ import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -43,13 +44,17 @@ public final class SetupActivity extends Activity {
     static final String FIRMWARE_STEP = "ios.isung.sebs.setup.FIRMWARE";
 
     private Ui ui;
+    private OneUiScaffold scaffold;
     private int WHITE, GREY, GREEN, BLUE, AMBER, RED, CARD;  // the palette (Ui), under the names the code reads
 
     private Step step = Step.WELCOME;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private TextView stepLabel, title;
+    private TextView stepLabel;
+    private CharSequence stepTitle = "";
     private LinearLayout body;
-    private ScrollView scroll;
+    private LinearLayout currentCheckCard;
+    private LinearLayout dotsRow;
+    private android.widget.ScrollView scroll;
     private Button back, next;
 
     /** The GPU's answer, once asked (it takes a few seconds), and the device it was asked for: a watch's can differ. */
@@ -78,36 +83,29 @@ public final class SetupActivity extends Activity {
         AMBER = ui.warn;
         RED = ui.error;
         CARD = ui.card;
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(ui.bg);
-        int pad = dp(24);
-        root.setPadding(pad, dp(32), pad, dp(16));
 
-        stepLabel = text(root, "", 12, ui.accent);
-        stepLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        scaffold = new OneUiScaffold(this, ui, false);
+        scroll = scaffold.scroll;
+        body = scaffold.body;
+
+        stepLabel = new TextView(this);
+        stepLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        stepLabel.setTextColor(ui.accent);
+        stepLabel.setTypeface(OneUi.font(600));
         GradientDrawable stepBg = new GradientDrawable();
-        stepBg.setColor((ui.accent & 0x00FFFFFF) | 0x22000000);
+        stepBg.setColor(ui.accentContainer);
         stepBg.setCornerRadius(dp(12));
         stepLabel.setBackground(stepBg);
-        stepLabel.setPadding(dp(11), dp(4), dp(11), dp(4));
-        stepLabel.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        title = text(root, "", 30, WHITE);
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        title.setPadding(0, dp(10), 0, dp(18));
+        stepLabel.setPadding(dp(12), dp(4), dp(12), dp(4));
 
-        scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(body);
-        ui.column(body);
-        root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        // Floating glass bottom navigation capsule with Back pill, step indicator dots, and Next CTA.
+        LinearLayout navBar = new LinearLayout(this);
+        navBar.setOrientation(LinearLayout.HORIZONTAL);
+        navBar.setGravity(Gravity.CENTER_VERTICAL);
+        navBar.setPadding(dp(8), dp(6), dp(8), dp(6));
+        navBar.setBackground(OneUi.glassPill(this, dp(30)));
+        OneUi.applyGlassElevation(navBar);
 
-        LinearLayout bar = new LinearLayout(this);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(0, dp(14), 0, dp(4));
         back = new Button(this);
         back.setText(R.string.back);
         back.setOnClickListener(v -> {
@@ -116,15 +114,21 @@ public final class SetupActivity extends Activity {
             if (at > 0) go(steps.get(at - 1));
         });
         flat(back);
-        bar.addView(back);
-        bar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        navBar.addView(back);
+
+        dotsRow = new LinearLayout(this);
+        dotsRow.setOrientation(LinearLayout.HORIZONTAL);
+        dotsRow.setGravity(Gravity.CENTER);
+        navBar.addView(dotsRow, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
         next = new Button(this);
         primary(next);
-        bar.addView(next);
-        root.addView(bar);
-        setContentView(root);
-        // 下载 / 初始化向导也隐藏状态栏与导航栏；root 自身的内边距会叠加刘海安全区。
-        immersive = ImmersiveMode.attach(this, root);
+        navBar.addView(next);
+
+        scaffold.setBottomBar(navBar);
+        setContentView(scaffold);
+        // 下载 / 初始化向导也隐藏状态栏与导航栏；scaffold 的内边距会叠加刘海安全区。
+        immersive = ImmersiveMode.attach(this, scaffold);
 
         if (saved != null) step = Step.valueOf(saved.getString("step", Step.WELCOME.name()));
         else if (DownloadService.cleaning())
@@ -187,21 +191,24 @@ public final class SetupActivity extends Activity {
     private void go(Step s) {
         step = s;
         render();
-        scroll.scrollTo(0, 0);
+        scaffold.scrollToTop();
     }
 
     private void render() {
         body.removeAllViews();
+        currentCheckCard = null;
         progress = null;
+        stepTitle = "";
         // 解包已经占用空间，返回向导时直接显示进度，不再要求第二份安装空间。
         shownCleaning = DownloadService.cleaning();
         if (DownloadService.running() && !shownCleaning) step = Step.FIRMWARE;
         java.util.List<Step> steps = steps();
         int n = steps.indexOf(step), of = steps.size() - 1;
         stepLabel.setText(n <= 0 ? "" : getString(R.string.setup_step, n, of));
-        stepLabel.setVisibility(n <= 0 ? View.GONE : View.VISIBLE);  // the welcome step has none: no empty line
+        updateDots(n, steps.size());
         back.setVisibility(n <= 0 ? View.INVISIBLE : View.VISIBLE);
         back.setEnabled(!DownloadService.running());
+        back.setAlpha(back.isEnabled() ? 1f : 0.4f);
         next.setText(R.string.next);
         next.setEnabled(!shownCleaning);
         next.setOnClickListener(v -> {
@@ -210,7 +217,7 @@ public final class SetupActivity extends Activity {
             if (at >= 0 && at + 1 < now.size()) go(now.get(at + 1));
         });
         if (shownCleaning) {
-            title.setText(words(getText(R.string.firmware_title)));
+            setStepTitle(words(getText(R.string.firmware_title)));
             text(body, getText(R.string.staging_working), 16, WHITE);
         } else switch (step) {
             case WELCOME: welcome(); break;
@@ -225,13 +232,34 @@ public final class SetupActivity extends Activity {
                 notice(); break;
             case FIRST_BOOT: firstBoot(); break;
         }
-        next.setAlpha(next.isEnabled() ? 1 : 0.4f);
+        scaffold.setHeader(stepTitle, n <= 0 ? null : stepLabel, null);
+        next.setAlpha(next.isEnabled() ? 1f : 0.4f);
+    }
+
+    private void updateDots(int current, int total) {
+        dotsRow.removeAllViews();
+        for (int i = 0; i < total; i++) {
+            boolean active = i == current;
+            View dot = new View(this);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(4));
+            bg.setColor(active ? ui.accent : (ui.isDark ? 0x40FFFFFF : 0x26000000));
+            dot.setBackground(bg);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    dp(active ? 16 : 6), dp(6));
+            if (i > 0) lp.setMarginStart(dp(5));
+            dotsRow.addView(dot, lp);
+        }
+    }
+
+    private void setStepTitle(CharSequence titleText) {
+        stepTitle = titleText;
     }
 
     // ---- the steps ----
 
     private void welcome() {
-        title.setText(words(getText(R.string.welcome_title)));
+        setStepTitle(words(getText(R.string.welcome_title)));
         // One line of what this is, the choice, then the small print: the page is the
         // choice's, and fits a phone's screen without scrolling.
         text(body, getText(R.string.welcome_body), 16, WHITE);
@@ -239,7 +267,8 @@ public final class SetupActivity extends Activity {
         // Which device: the one the app is now is marked, and another is a tap away. The
         // words around, the checks and the firmware that follow are the chosen one's.
         TextView choose = text(body, getString(R.string.welcome_choose), 13, GREY);
-        choose.setPadding(0, dp(4), 0, 0);
+        choose.setTypeface(OneUi.font(600));
+        choose.setPadding(dp(6), dp(8), dp(6), dp(2));
         Device current = Device.current(this);
         for (Device d : Device.listed()) deviceRow(d, d == current);
         // What Start leads to and under whose license (each row says how much it downloads).
@@ -253,38 +282,64 @@ public final class SetupActivity extends Activity {
     private void deviceRow(Device d, boolean chosen) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(16), dp(12), dp(16), dp(12));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(CARD);
-        bg.setCornerRadius(dp(12));
-        if (chosen) bg.setStroke(dp(2), GREEN);
-        row.setBackground(bg);
+        row.setPadding(dp(20), dp(16), dp(18), dp(16));
+        int radius = getResources().getDimensionPixelSize(R.dimen.card_corner);
+        int stroke = chosen ? ui.accent : ui.cardStroke;
+        OneUi.applyCardSurface(row, CARD, stroke, radius, !chosen);
+        if (chosen) {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(CARD);
+            bg.setCornerRadius(radius);
+            bg.setStroke(dp(2), ui.accent);
+            row.setBackground(bg);
+            row.setElevation(ui.isDark ? 0 : dp(2));
+        }
+
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
         TextView name = new TextView(this);
         name.setText(d.system + " " + d.version);
         name.setTextColor(WHITE);
-        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        name.setTypeface(OneUi.font(600));
         words.addView(name);
         TextView detail = new TextView(this);
         detail.setText(d.name + " · " + (d.installed(this) ? getString(R.string.welcome_installed)
                 : getString(R.string.welcome_download, Setup.bytes(d.downloadTotal()))));
         detail.setTextColor(GREY);
         detail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        detail.setTypeface(OneUi.font(400));
+        detail.setPadding(0, dp(2), 0, 0);
         words.addView(detail);
         row.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+
         TextView mark = new TextView(this);
         mark.setText(chosen ? "✓" : "");
-        mark.setTextColor(GREEN);
-        mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        mark.setTypeface(Typeface.DEFAULT_BOLD);
-        row.addView(mark);
+        mark.setTextColor(Color.WHITE);
+        mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        mark.setTypeface(OneUi.font(700));
+        mark.setGravity(Gravity.CENTER);
+        GradientDrawable badge = new GradientDrawable();
+        badge.setShape(GradientDrawable.OVAL);
+        if (chosen) {
+            badge.setColor(ui.accent);
+        } else {
+            badge.setColor(Color.TRANSPARENT);
+            badge.setStroke(dp(2), ui.line);
+        }
+        mark.setBackground(badge);
+        LinearLayout.LayoutParams markLp = new LinearLayout.LayoutParams(dp(26), dp(26));
+        markLp.setMarginStart(dp(12));
+        row.addView(mark, markLp);
+
         row.setContentDescription(name.getText() + ", " + detail.getText());
         row.setSelected(chosen);
-        if (!chosen && !switching) row.setOnClickListener(v -> choose(d));
+        if (!chosen && !switching) {
+            row.setOnClickListener(v -> choose(d));
+            OneUi.pressable(row, 0.98f);
+        }
         if (switching) row.setAlpha(0.5f);
-        body.addView(row, wrap(dp(8)));
+        body.addView(row, wrap(dp(10)));
     }
 
     /**
@@ -318,8 +373,9 @@ public final class SetupActivity extends Activity {
     }
 
     private void device() {
-        title.setText(words(getText(R.string.device_title)));
+        setStepTitle(words(getText(R.string.device_title)));
         text(body, getText(R.string.device_body), 16, WHITE);
+        currentCheckCard = checkCard();
         boolean ok = true;
 
         Setup.CpuCheck cpu = Setup.checkCpu();
@@ -457,8 +513,9 @@ public final class SetupActivity extends Activity {
     }
 
     private void gpu() {
-        title.setText(words(getText(R.string.gpu_title)));
+        setStepTitle(words(getText(R.string.gpu_title)));
         text(body, getString(R.string.gpu_body), 16, WHITE);
+        currentCheckCard = checkCard();
         if (!Gpu.supportsHost()) {
             item(R.string.gpu_title, getString(R.string.gpu_old_android), AMBER);
             if (Device.current(this) == Device.PHONE) text(body, getString(R.string.gpu_camera_unavailable), 14, GREY);
@@ -466,8 +523,9 @@ public final class SetupActivity extends Activity {
         }
         askGpu();
         if (gpu == null || gpuFor != Device.current(this)) {
+            currentCheckCard.setVisibility(View.GONE);
             ProgressBar spinner = new ProgressBar(this);
-            spinner.setIndeterminateTintList(ColorStateList.valueOf(GREEN));
+            spinner.setIndeterminateTintList(ColorStateList.valueOf(ui.accent));
             body.addView(spinner, wrap(dp(16)));
             text(body, getString(R.string.gpu_checking), 15, GREY);
             next.setEnabled(false);
@@ -497,8 +555,9 @@ public final class SetupActivity extends Activity {
     }
 
     private void background() {
-        title.setText(words(getText(R.string.background_title)));
+        setStepTitle(words(getText(R.string.background_title)));
         text(body, getString(R.string.background_body), 16, WHITE);
+        currentCheckCard = checkCard();
 
         Setup.Phantom p = Setup.phantom(this);
         shownPhantom = p;
@@ -581,7 +640,7 @@ public final class SetupActivity extends Activity {
         shownStaging = hasStaging();
         if (!shownStaging) return;
         Device device = Device.current(this);
-        button(body, getString(R.string.staging_clean), v -> new android.app.AlertDialog.Builder(this)
+        button(body, getString(R.string.staging_clean), v -> Dialogs.builder(this)
                 .setTitle(getString(R.string.staging_title, device.name))
                 .setMessage(R.string.staging_detail)
                 .setNegativeButton(android.R.string.cancel, null)
@@ -605,9 +664,10 @@ public final class SetupActivity extends Activity {
     }
 
     private void firmware() {
-        title.setText(words(getText(R.string.firmware_title)));
+        setStepTitle(words(getText(R.string.firmware_title)));
         firmwareShape = firmwareShape();
         if (Kernel.hasFirmware(this)) {
+            currentCheckCard = checkCard();
             item(R.string.firmware_title, getString(R.string.firmware_installed), GREEN);
             return;
         }
@@ -765,7 +825,7 @@ public final class SetupActivity extends Activity {
      * right read as this device's behaviour rather than as bugs.
      */
     private void notice() {
-        title.setText(words(getText(R.string.notice_title)));
+        setStepTitle(words(getText(R.string.notice_title)));
         Boolean cpu = cpuRendering();
         LinearLayout card = ui.card(body, null, AMBER);
         noticeHead(card);
@@ -780,7 +840,7 @@ public final class SetupActivity extends Activity {
             // asked for here, a moment, then the step says all it has to or goes on.
             askGpu();
             ProgressBar spinner = new ProgressBar(this);
-            spinner.setIndeterminateTintList(ColorStateList.valueOf(GREEN));
+            spinner.setIndeterminateTintList(ColorStateList.valueOf(ui.accent));
             body.addView(spinner, wrap(dp(16)));
             text(body, getString(R.string.gpu_checking), 15, GREY);
             next.setEnabled(false);
@@ -796,38 +856,39 @@ public final class SetupActivity extends Activity {
     private void noticeHead(LinearLayout card) {
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.VERTICAL);
-        head.setPadding(dp(16), dp(16), dp(16), dp(14));
+        head.setPadding(dp(20), dp(18), dp(20), dp(14));
         TextView mark = new TextView(this);
         mark.setText("!");
         mark.setTextColor(AMBER);
-        mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-        mark.setTypeface(Typeface.DEFAULT_BOLD);
+        mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        mark.setTypeface(OneUi.font(700));
         mark.setGravity(Gravity.CENTER);
         GradientDrawable badge = new GradientDrawable();
         badge.setShape(GradientDrawable.OVAL);
-        badge.setColor(Color.argb(0x24, Color.red(AMBER), Color.green(AMBER), Color.blue(AMBER)));
+        badge.setColor(Color.argb(ui.isDark ? 0x2B : 0x1A, Color.red(AMBER), Color.green(AMBER), Color.blue(AMBER)));
         mark.setBackground(badge);
-        int size = dp(36);
+        int size = dp(38);
         head.addView(mark, new LinearLayout.LayoutParams(size, size));
         TextView t = new TextView(this);
         t.setText(words(getText(R.string.notice_banner_title)));
         t.setTextColor(WHITE);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setPadding(0, dp(10), 0, 0);
+        t.setTypeface(OneUi.font(600));
+        t.setPadding(0, dp(12), 0, 0);
         head.addView(t);
         TextView b = new TextView(this);
         b.setText(words(getText(R.string.notice_banner_body)));
         b.setTextColor(GREY);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        b.setLineSpacing(0, 1.2f);
+        b.setTypeface(OneUi.font(400));
+        b.setLineSpacing(0, 1.24f);
         b.setPadding(0, dp(4), 0, 0);
         head.addView(b);
         card.addView(head);
     }
 
     private void firstBoot() {
-        title.setText(words(getText(R.string.first_boot_title)));
+        setStepTitle(words(getText(R.string.first_boot_title)));
         boolean mac = Device.current(this) == Device.MAC;
         text(body, getText(mac ? R.string.first_boot_body_mac : R.string.first_boot_body), 16, WHITE);
         boolean firmware = Kernel.hasFirmware(this);
@@ -869,9 +930,16 @@ public final class SetupActivity extends Activity {
         return t;
     }
 
+    /** A 26dp One UI grouped card wrapping device, GPU, background, or firmware check rows. */
+    private LinearLayout checkCard() {
+        LinearLayout card = ui.card(body, null);
+        card.setPadding(dp(20), dp(6), dp(20), dp(18));
+        return card;
+    }
+
     /** A line of the checks: a mark in the colour of the verdict, what was checked, the finding. */
     private void item(int label, String finding, int color) {
-        ui.check(body, getText(label), finding, color);
+        ui.check(currentCheckCard != null ? currentCheckCard : body, getText(label), finding, color);
     }
 
     private void code(String s) {

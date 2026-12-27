@@ -66,43 +66,45 @@ final class InstallHistory {
     private void open() {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout card = column();
-        card.setPadding(dp(24), dp(22), dp(24), dp(8));
-        TextView title = label(card, activity.getString(R.string.ipa_history), 22, ui.textPrimary);
+        card.setPadding(dp(24), dp(22), dp(24), dp(14));
+        TextView title = label(card, activity.getString(R.string.ipa_history), 20, ui.textPrimary);
         title.setGravity(Gravity.START);
-        title.setTypeface(android.graphics.Typeface.create("sans-serif-medium",
-                android.graphics.Typeface.NORMAL));
+        title.setTypeface(OneUi.font(600));
+        title.setLetterSpacing(0f);
         card.addView(progress, -1, dp(12));
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(rows, -1, -2);
         card.addView(scroll, new LinearLayout.LayoutParams(-1, -2, 1));
-        label(card, activity.getString(R.string.ipa_note), 12, ui.textSecondary);
-        // M3-style right-aligned text action instead of a full-width centered label.
+        TextView note = label(card, activity.getString(R.string.ipa_note), 12, ui.textSecondary);
+        note.setTypeface(OneUi.font(400));
+        note.setPadding(0, dp(8), 0, dp(8));
+
         LinearLayout actions = new LinearLayout(activity);
         actions.setGravity(Gravity.END);
-        actions.setPadding(0, dp(4), 0, dp(4));
-        TextView close = label(actions, activity.getString(android.R.string.ok), 14, ui.accent);
-        close.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
-        close.setMinHeight(dp(40));
-        close.setGravity(Gravity.CENTER);
-        close.setPadding(dp(14), 0, dp(14), 0);
-        android.util.TypedValue outValue = new android.util.TypedValue();
-        activity.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, outValue, true);
-        if (outValue.resourceId != 0) close.setBackgroundResource(outValue.resourceId);
+        actions.setPadding(0, dp(6), 0, 0);
+        android.widget.Button close = ui.pillButton(ui.accentContainer, ui.accent);
+        close.setText(android.R.string.ok);
+        close.setMinimumHeight(dp(42));
         close.setOnClickListener(v -> dialog.dismiss());
+        actions.addView(close, new LinearLayout.LayoutParams(-2, dp(42)));
         card.addView(actions, -1, -2);
+
         dialog.setContentView(card);
         Window w = dialog.getWindow();
-        w.setBackgroundDrawable(ui.sheet(dp(28)));
-        if (Build.VERSION.SDK_INT >= 31) w.setBackgroundBlurRadius(dp(20));
+        if (w != null) {
+            w.setBackgroundDrawable(ui.sheet(dp(26)));
+            Dialogs.styleBottomWindow(w, activity, 420);
+        }
         ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1);
         dialog.setOnDismissListener(d -> timer.shutdownNow());
-        w.getDecorView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            public void onViewAttachedToWindow(View v) { }
-            public void onViewDetachedFromWindow(View v) { timer.shutdownNow(); }
-        });
+        if (w != null) {
+            w.getDecorView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                public void onViewAttachedToWindow(View v) { }
+                public void onViewDetachedFromWindow(View v) { timer.shutdownNow(); }
+            });
+        }
         dialog.show();
-        int width = Math.min(activity.getResources().getDisplayMetrics().widthPixels - dp(40), dp(390));
-        w.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (w != null) Dialogs.styleBottomWindow(w, activity, 420);
         timer.scheduleWithFixedDelay(() -> {
             if (activity.isFinishing() || activity.isDestroyed()) {
                 timer.shutdownNow();
@@ -126,21 +128,23 @@ final class InstallHistory {
         last = state.toString();
         rows.removeAllViews();
         boolean active = false;
-        if (all.isEmpty()) label(rows, activity.getString(R.string.ipa_none), 15, ui.textPrimary);
+        if (all.isEmpty()) label(rows, activity.getString(R.string.ipa_none), 15, ui.textSecondary);
         for (InstallJobs.Job j : all) {
             View line = new View(activity);
-            line.setBackgroundColor(0x33ffffff);
+            line.setBackgroundColor(ui.line);
             rows.addView(line, -1, 1);
             LinearLayout item = column();
-            item.setPadding(0,dp(10),0,dp(10));
+            item.setPadding(0, dp(10), 0, dp(10));
             rows.addView(item, -1, -2);
             boolean running = !j.finished() && !"recovery".equals(j.stage);
             active |= running;
             int color = running ? ui.textPrimary : stageColor(j.stage);
             TextView name = label(item, j.name, 16, ui.textPrimary);
+            name.setTypeface(OneUi.font(500));
             name.setMaxLines(2);
             name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-            label(item, device.words(activity.getString(stage(j.stage))).toString(), 15, color);
+            TextView st = label(item, device.words(activity.getString(stage(j.stage))).toString(), 14, color);
+            st.setTypeface(OneUi.font(500));
             String time = j.id.substring(4,6) + "/" + j.id.substring(6,8) + "  " + j.id.substring(9,11)
                     + ":" + j.id.substring(11,13) + ":" + j.id.substring(13,15);
             if (j.bytes > 0) time += "   ·   " + activity.getString(R.string.ipa_unpacked, Setup.bytes(j.bytes));

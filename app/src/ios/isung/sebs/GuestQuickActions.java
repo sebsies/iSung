@@ -60,7 +60,7 @@ final class GuestQuickActions {
     private void updateButton() {
         boolean show = active && !restarting && dialog == null && prefs.getBoolean(QuickButton.ENABLED, false);
         if (show && floating == null) {
-            floating = new QuickButton(activity, prefs, background(26, 0xEE262A34, 0xF414161D), this::show, panel::home);
+            floating = new QuickButton(activity, prefs, background(24, 0xE6282C38, 0xF015171F), this::show, panel::home);
             floating.attach(activity.findViewById(android.R.id.content));
         }
         if (floating != null) floating.setVisibility(show ? View.VISIBLE : View.GONE);
@@ -78,12 +78,12 @@ final class GuestQuickActions {
     private GradientDrawable background(int radius, int top, int bottom) {
         GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{top, bottom});
         g.setCornerRadius(dp(radius));
-        g.setStroke(dp(1), 0x44FFFFFF);
+        g.setStroke(dp(1), 0x48FFFFFF);
         return g;
     }
 
     private LinearLayout.LayoutParams cell() {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(78), dp(54));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(80), dp(56));
         lp.setMargins(dp(5), dp(5), dp(5), dp(5));
         return lp;
     }
@@ -102,8 +102,9 @@ final class GuestQuickActions {
         b.setImageResource(icon);
         b.setScaleType(ImageView.ScaleType.CENTER);
         b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF),
-                background(18, 0x443A404F, 0x4420242E), null));
+                background(18, 0x523E4456, 0x4C222632), null));
         b.setOnClickListener(v -> { close(); action.run(); });
+        OneUi.pressable(b, 0.94f);
         row.addView(b, cell());
         return b;
     }
@@ -147,7 +148,8 @@ final class GuestQuickActions {
         TextView net = new TextView(activity);
         net.setGravity(Gravity.CENTER);
         net.setTextSize(13);
-        net.setTextColor(ui.textPrimary);
+        net.setTypeface(OneUi.font(600));
+        net.setTextColor(0xFFFAFAFC);
         net.setPadding(0, dp(2), 0, dp(8));
         box.addView(net);
         Runnable refresh = new Runnable() {
@@ -192,9 +194,9 @@ final class GuestQuickActions {
         scroll.addView(box);
         dialog.setContentView(scroll);
         Window w = dialog.getWindow();
-        w.setBackgroundDrawable(ui.sheet(dp(28)));
-        if (Build.VERSION.SDK_INT >= 31) w.setBackgroundBlurRadius(dp(20));
-        w.setLayout(dp(206), android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        w.setBackgroundDrawable(ui.darkGlassSheet(dp(26)));
+        if (Build.VERSION.SDK_INT >= 31) w.setBackgroundBlurRadius(dp(24));
+        w.setLayout(dp(210), android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
         dialog.show();
         updateButton();
     }

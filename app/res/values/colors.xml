@@ -2,37 +2,52 @@
 <resources>
     <color name="ic_launcher_background">#1A6EF2</color>
 
-    <!-- One UI 9 OLED Dark palette: SettingsActivity, HomeActivity, SetupActivity, and dialogs.
-         Screens name a role rather than a raw colour so the whole app updates together. -->
-    <color name="bg">#FF000000</color>
-    <color name="card">#FF17171A</color>
-    <color name="card_stroke">#FF26262C</color>
-    <color name="surface_pill">#FF232329</color>
-    <color name="line">#FF26262C</color>
-    <color name="text_primary">#FFF7F7FA</color>
-    <color name="text_secondary">#FF96969F</color>
-    <color name="accent">#FF3E91FF</color>
-    <color name="ok">#FF2ED573</color>
-    <color name="info">#FF3E91FF</color>
-    <color name="warn">#FFFFAB40</color>
-    <color name="error">#FFFF5252</color>
+    <!-- One UI 8.5 / 9 Light palette: SettingsActivity, HomeActivity, SetupActivity, and dialogs.
+         Screens name a role rather than a raw colour so Light and OLED Dark stay in sync. -->
+    <color name="bg">#FFF6F6F8</color>
+    <color name="card">#FFFFFFFF</color>
+    <color name="card_stroke">#12000000</color>
+    <color name="surface_pill">#FFEAEAF0</color>
+    <color name="line">#18000000</color>
+    <color name="text_primary">#FF010102</color>
+    <color name="text_secondary">#FF63636A</color>
+    <color name="accent">#FF0381FE</color>
+    <color name="accent_container">#1A0381FE</color>
+    <color name="ok">#FF12A150</color>
+    <color name="info">#FF0381FE</color>
+    <color name="warn">#FFD97706</color>
+    <color name="error">#FFD93025</color>
+    <color name="danger_pill">#1AD93025</color>
 
-    <!-- One UI 9 category icon badge colours. -->
-    <color name="badge_device">#FF3E91FF</color>
-    <color name="badge_display">#FF4F8BFF</color>
-    <color name="badge_apps">#FF2ED573</color>
-    <color name="badge_navigation">#FF8C6CFF</color>
-    <color name="badge_diagnostics">#FFFF9F43</color>
-    <color name="badge_about">#FF26C6DA</color>
-    <color name="badge_danger">#FFFF5252</color>
+    <!-- One UI 8.5 / 9 Switch tokens. -->
+    <color name="switch_track_off">#FFC6C6CE</color>
+    <color name="switch_thumb">#FFFFFFFF</color>
 
-    <!-- Frosted surface used by install history and guest quick actions. -->
+    <!-- Floating translucent glass bars and circular chrome buttons. -->
+    <color name="glass_bar_fill">#EBFFFFFF</color>
+    <color name="glass_bar_stroke">#1A000000</color>
+
+    <!-- One UI 8.5 / 9 category icon badge colours. -->
+    <color name="badge_device">#FF0381FE</color>
+    <color name="badge_display">#FF3B82F6</color>
+    <color name="badge_apps">#FF18B86A</color>
+    <color name="badge_navigation">#FF7C5CFF</color>
+    <color name="badge_diagnostics">#FFF59E0B</color>
+    <color name="badge_about">#FF0EA5E9</color>
+    <color name="badge_danger">#FFE53935</color>
+
+    <!-- Dark frosted surface kept for GuestQuickActions over the full-screen iOS panel. -->
     <color name="glass_top">#EE262A34</color>
     <color name="glass_bottom">#F414161D</color>
     <color name="glass_line">#44FFFFFF</color>
 
+    <!-- Adaptive frosted sheet surface used by InstallHistory. -->
+    <color name="sheet_top">#F5FFFFFF</color>
+    <color name="sheet_bottom">#FAF6F6F8</color>
+    <color name="sheet_line">#1A000000</color>
+
     <!-- Dialog surface, body text, and filled input fields. -->
-    <color name="dialog_card">#FF1C1C22</color>
-    <color name="dialog_message">#FFD5D5DC</color>
-    <color name="dialog_input_fill">#FF26262D</color>
+    <color name="dialog_card">#FFFCFCFF</color>
+    <color name="dialog_message">#FF25252C</color>
+    <color name="dialog_input_fill">#FFF0F0F5</color>
 </resources>

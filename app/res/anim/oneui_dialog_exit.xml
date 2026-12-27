@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:interpolator="@android:interpolator/accelerate_cubic">
+    <translate
+        android:duration="170"
+        android:fromYDelta="0%"
+        android:toYDelta="6%" />
+    <alpha
+        android:duration="170"
+        android:fromAlpha="1.0"
+        android:toAlpha="0.0" />
+</set>
