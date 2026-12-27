@@ -760,10 +760,12 @@ func jobCmd(args []string) error {
 		if err := syncWifiService(*root, true); err != nil {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot refresh Wi-Fi service: %v\n", err)
 		}
+		var fill *bool
 		if *islandFill != "" {
-			if err := syncSpringBoardIslandFill(*root, *islandFill == "yes"); err != nil {
-				fmt.Fprintf(os.Stderr, "fwprep: cannot set Dynamic Island fill: %v\n", err)
-			}
+			fill = boolPtr(*islandFill == "yes")
+		}
+		if err := syncSpringBoardManagedPrefs(*root, false, false, fill, true); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot set SpringBoard preferences: %v\n", err)
 		}
 	}
 	if err := ensureOwnJobs(*root); err != nil {

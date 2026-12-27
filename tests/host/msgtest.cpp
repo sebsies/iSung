@@ -1221,6 +1221,24 @@ int main() {
     }
   }
 
+  // mach_port_deallocate on a port set ends the set without touching member ports or other sets.
+  {
+    const int me = ipc::current_task();
+    const uint32_t p = ipc::port_allocate(1), set = ipc::port_allocate(3), other = ipc::port_allocate(3);
+    check(ipc::port_insert_member(p, set) == 0 && ipc::port_insert_member(p, other) == 0,
+          "deallocate pset: insert member in two sets");
+    check(ipc::port_deallocate(p) == 17, "deallocate pset: receive right returns 17");
+    uint32_t type = 0, refs = 0;
+    check(ipc::port_deallocate(set) == 0 && ipc::port_type(set, &type) == 15 && ipc::port_deallocate(set) == 15,
+          "deallocate pset: set name destroyed");
+    check(ipc::port_get_refs(me, p, 1, &refs) == 0 && refs == 1 &&
+              ipc::port_get_refs(me, other, 3, &refs) == 0 && refs == 1,
+          "deallocate pset: member and other set survive");
+    check(ipc::port_extract_member(p, other) == 0, "deallocate pset: member still in other set");
+    check(ipc::port_deallocate(other) == 0, "deallocate pset: empty set deallocated");
+    ipc::port_destroy(me, p);
+  }
+
   if (failures) {
     fprintf(stderr, "msgtest: %d failed\n", failures);
     return 1;

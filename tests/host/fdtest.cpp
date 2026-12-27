@@ -324,6 +324,31 @@ int main() {
     rmdir(short_dir);
   }
 
+  // bsd_fd::reserve (fcntl F_PREALLOCATE) grows blocks without changing st_size.
+  {
+    char rp[600];
+    snprintf(rp, sizeof rp, "%s/reserve.bin", root);
+    int rfd = open(rp, O_CREAT | O_RDWR | O_TRUNC, 0644);
+    check(rfd >= 0, "reserve: create file");
+    if (rfd >= 0) {
+      int64_t got = -1;
+      check(bsd_fd::reserve(rfd, 0, &got) == 0 && got == 0, "reserve: zero length");
+      check(bsd_fd::reserve(rfd, -1, &got) == darwin::EINVAL_ && got == 0, "reserve: negative length -> EINVAL");
+      check(bsd_fd::reserve(rfd, INT64_MAX, &got) == darwin::ENOSPC_ && got == 0, "reserve: huge length -> ENOSPC");
+      int rc = bsd_fd::reserve(rfd, 65536, &got);
+      struct stat st1{}, st2{};
+      check(rc == 0 && got >= 65536 && fstat(rfd, &st1) == 0 && st1.st_size == 0 &&
+                st1.st_blocks * 512 >= 65536,
+            "reserve: allocates blocks while st_size stays 0");
+      int64_t got2 = -1;
+      check(bsd_fd::reserve(rfd, 65536, &got2) == 0 && got2 == got &&
+                fstat(rfd, &st2) == 0 && st2.st_size == 0 && st2.st_blocks == st1.st_blocks,
+            "reserve: repeat request is idempotent");
+      close(rfd);
+      unlink(rp);
+    }
+  }
+
   // Clean up.
   close(fd);
   for (const char* name : names) {

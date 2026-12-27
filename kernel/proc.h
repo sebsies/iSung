@@ -209,6 +209,14 @@ void issue_container(int32_t pid, const char* path);
 void consume_container(const char* path);
 // Another process's credentials (false: no such process).
 bool cred_of_pid(int32_t pid, Cred* out);
+// The guest process with this host PID, read under one hold of the process table's lock
+// (for LOCAL_PEER* socket options). False if missing or reaped.
+struct PeerIdentity {
+  int32_t pid;
+  Cred cred;
+  bool exited;
+};
+bool peer_identity_of_host_pid(int32_t host_pid, PeerIdentity* out);
 // What sysctl's KERN_PROC_PID reports of a process, read at once (false: no such process).
 // An exited one stays in the table until its parent reaps it.
 struct Info {

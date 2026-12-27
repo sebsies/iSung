@@ -32,4 +32,8 @@ bool listed_at(const uint8_t* block, size_t used, size_t* at, Listed* out);
 // path built from one names a folder other than the one the listing is of.
 bool listed_is_dot(const Listed& e);
 
+// fcntl(F_PREALLOCATE)'s room: reserves blocks for `length` bytes behind fd's end without
+// changing st_size. Returns 0 or a Darwin errno, and sets *got to the reserved byte count.
+int reserve(int fd, int64_t length, int64_t* got);
+
 }  // namespace idroid::bsd_fd

@@ -2448,6 +2448,11 @@ int port_deallocate(uint32_t name) {
     if (port_alive(id, gen)) notify_send_once(id);
     return 0;
   }
+  if (e->pset) {
+    destroy_set(e->port);
+    free_name(name);
+    return 0;
+  }
   return 17;
 }
 

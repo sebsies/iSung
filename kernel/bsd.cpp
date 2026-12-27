@@ -619,12 +619,25 @@ Sys duplicated(int from, int to, bool clofork = false) {
 // share this lock across fork and descriptor passing. Never hold it over a write.
 shm::Lock* g_status_lock;
 
-// F_SETNOSIGPIPE belongs to the open file description. On anonymous pipes there
-// is no file access time to maintain, so a Linux flag hidden from Darwin keeps
-// the bit across dup, fork and descriptor passing, and drops it on last close.
+// F_SETNOSIGPIPE belongs to the open file description. A Linux flag hidden from
+// Darwin (O_NOATIME) keeps the bit across dup, fork and descriptor passing, and
+// drops it on last close. That works for pipes and for FIFOs that have a name:
+// neither has an access time that matters.
 bool anonymous_pipe(int fd) {
   struct statfs fs;
   return fstatfs(fd, &fs) == 0 && fs.f_type == PIPEFS_MAGIC;
+}
+
+bool pipe_or_fifo(int fd) {
+  struct stat st;
+  return fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode);
+}
+
+// What XNU has as a vnode behind a descriptor (DTYPE_VNODE): a file, a directory,
+// a device, or a FIFO that has a name.
+bool fd_of_a_file(int fd, const struct stat& st) {
+  return S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) || S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) ||
+         (S_ISFIFO(st.st_mode) && !anonymous_pipe(fd));
 }
 
 // A broken pipe still reports EPIPE. Block SIGPIPE only for this writer and
@@ -632,7 +645,7 @@ bool anonymous_pipe(int fd) {
 template <typename Write, typename ShortWrite>
 ssize_t pipe_write(int fd, Write op, ShortWrite short_write) {
   int flags = fcntl(fd, F_GETFL);
-  if (flags < 0 || !(flags & O_NOATIME) || !anonymous_pipe(fd)) return op();
+  if (flags < 0 || !(flags & O_NOATIME) || !pipe_or_fifo(fd)) return op();
   sigset_t set, old, pending;
   sigemptyset(&set);
   sigaddset(&set, SIGPIPE);
@@ -668,7 +681,7 @@ Sys do_fcntl(const uint64_t* a) {
       shm::Hold hold(*g_status_lock);
       int flags = fcntl(fd, F_GETFL);
       if (flags < 0) return host(flags);
-      if (!anonymous_pipe(fd)) return Sys::fail(d::EINVAL_);
+      if (!pipe_or_fifo(fd)) return Sys::fail(d::EINVAL_);
       if (cmd == 74) return Sys::ok((flags & O_NOATIME) != 0);
       return host(fcntl(fd, F_SETFL, arg ? flags | O_NOATIME : flags & ~O_NOATIME));
     }
@@ -761,6 +774,31 @@ Sys do_fcntl(const uint64_t* a) {
           (void)posix_fadvise(fd, 0, 0, arg ? POSIX_FADV_NORMAL : POSIX_FADV_RANDOM);
         }
       }
+      return Sys::ok();
+    }
+    case 42: {  // F_PREALLOCATE, fstore_t from Darwin sys/fcntl.h
+      struct Store { uint32_t flags; int32_t posmode; int64_t offset, length, bytesalloc; } store;
+      struct stat st;
+      if (fstat(fd, &st) != 0 || !fd_of_a_file(fd, st)) return Sys::fail(d::EBADF_);
+      const int flags = fcntl(fd, F_GETFL);
+      if (flags < 0 || (flags & O_ACCMODE) == O_RDONLY) return Sys::fail(d::EBADF_);
+      if (!copy_in(&store, arg, sizeof store)) return Sys::fail(d::EFAULT_);
+      store.bytesalloc = 0;
+      if (store.posmode == 3 /* F_PEOFPOSMODE */ ? store.offset != 0
+          : store.posmode == 4 /* F_VOLPOSMODE */ ? store.offset <= 0 : true)
+        return Sys::fail(d::EINVAL_);
+      int error = 0;
+      if (!S_ISREG(st.st_mode) || fd_is_disk(fd, &st)) error = d::ENOTSUP_;
+      else if (store.length < 0) error = d::EINVAL_;
+      else if (is_log_file(fd)) error = d::EPERM_;
+      else if (d::is_macos_sealed_fd(fd)) error = d::EROFS_;
+      else if (store.length) error = bsd_fd::reserve(fd, store.length, &store.bytesalloc);
+      if (!copy_out(arg, &store, sizeof store) && !error) error = d::EFAULT_;
+      return error ? Sys::fail(error) : Sys::ok();
+    }
+    case 76: {  // F_SINGLE_WRITER: advisory hint for throttled writes, on files only
+      struct stat st;
+      if (fstat(fd, &st) != 0 || !fd_of_a_file(fd, st)) return Sys::fail(d::EBADF_);
       return Sys::ok();
     }
     case 48:   // F_NOCACHE

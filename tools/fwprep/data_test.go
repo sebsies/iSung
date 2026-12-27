@@ -620,14 +620,47 @@ func TestSpringBoardManagedPrefs(t *testing.T) {
 		t.Fatalf("mode 0640 not preserved: err=%v st=%v", err, st)
 	}
 
-	// dataCmd -island-fill yes sets fill while keeping Custom, SBDisallowGlassTime, and SBDontLockEver.
+	// dataCmd -island-fill yes sets fill and disables Home double-press while keeping Custom, SBDisallowGlassTime, and SBDontLockEver.
 	if err := dataCmd([]string{"-root", root, "-ikernel", "/nonexistent", "-island-fill", "yes"}); err != nil {
 		t.Fatalf("dataCmd -island-fill yes: %v", err)
 	}
 	doc, format = readSpringBoardPlist(t, path)
 	if format != plist.XMLFormat || doc["Custom"] != "keep" || doc[islandFillKey] != true ||
-		doc["SBDontLockEver"] != true || doc["SBDisallowGlassTime"] != true {
+		doc["SBDontLockEver"] != true || doc["SBDisallowGlassTime"] != true ||
+		doc[disableHomeDoublePressKey] != true {
 		t.Fatalf("dataCmd -island-fill yes mismatch: format=%d doc=%#v", format, doc)
+	}
+
+	// jobCmd without -island-fill preserves existing fill and SBDontLockEver while keeping double-press disabled, and is a no-op on repeat.
+	if err := jobCmd([]string{"-root", root}); err != nil {
+		t.Fatalf("jobCmd default: %v", err)
+	}
+	doc, _ = readSpringBoardPlist(t, path)
+	if doc[islandFillKey] != true || doc["SBDontLockEver"] != true || doc[disableHomeDoublePressKey] != true {
+		t.Fatalf("jobCmd default altered plist: %#v", doc)
+	}
+	beforeSecond, _ := os.ReadFile(path)
+	if err := jobCmd([]string{"-root", root}); err != nil {
+		t.Fatalf("jobCmd default second: %v", err)
+	}
+	if afterSecond, _ := os.ReadFile(path); !bytes.Equal(afterSecond, beforeSecond) {
+		t.Fatalf("second jobCmd default rewrote already-synced plist")
+	}
+
+	// Watch roots do not create SpringBoard managed preferences.
+	watchRoot := t.TempDir()
+	watchVer := filepath.Join(watchRoot, "System/Library/CoreServices/SystemVersion.plist")
+	if err := os.MkdirAll(filepath.Dir(watchVer), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(watchVer, map[string]any{"ProductName": "Watch OS"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobCmd([]string{"-root", watchRoot}); err != nil {
+		t.Fatalf("jobCmd(Watch OS): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(watchRoot, springBoardManagedRelPath)); !os.IsNotExist(err) {
+		t.Fatalf("jobCmd(Watch OS) unexpectedly created SpringBoard managed prefs: %v", err)
 	}
 
 	// dataCmd -island-fill keep leaves an existing plist untouched while still preparing Data files.
@@ -646,23 +679,24 @@ func TestSpringBoardManagedPrefs(t *testing.T) {
 		t.Fatalf("dataCmd -island-fill keep skipped Data volume preparation: %v", err)
 	}
 
-	// dataCmd -lockscreen removes SBDontLockEver and island fill while keeping Custom and SBDisallowGlassTime.
+	// dataCmd -lockscreen removes SBDontLockEver and island fill while keeping Custom, SBDisallowGlassTime, and double-press disable.
 	if err := dataCmd([]string{"-root", root, "-ikernel", "/nonexistent", "-lockscreen"}); err != nil {
 		t.Fatalf("dataCmd -lockscreen: %v", err)
 	}
 	doc, format = readSpringBoardPlist(t, path)
 	if format != plist.XMLFormat || doc["Custom"] != "keep" || doc["SBDisallowGlassTime"] != true ||
-		doc["SBDontLockEver"] != nil || doc[islandFillKey] != nil {
+		doc[disableHomeDoublePressKey] != true || doc["SBDontLockEver"] != nil || doc[islandFillKey] != nil {
 		t.Fatalf("dataCmd -lockscreen mismatch: format=%d doc=%#v", format, doc)
 	}
 
-	// dataCmd -island-fill keep on a fresh root creates default plist with SBDontLockEver and SBDisallowGlassTime.
+	// dataCmd -island-fill keep on a fresh root creates default plist with SBDontLockEver, SBDisallowGlassTime, and double-press disable.
 	os.Remove(path)
 	if err := dataCmd([]string{"-root", root, "-ikernel", "/nonexistent", "-island-fill", "keep"}); err != nil {
 		t.Fatalf("dataCmd -island-fill keep (missing): %v", err)
 	}
 	doc, format = readSpringBoardPlist(t, path)
-	if format != plist.BinaryFormat || doc["SBDontLockEver"] != true || doc["SBDisallowGlassTime"] != true || len(doc) != 2 {
+	if format != plist.BinaryFormat || doc["SBDontLockEver"] != true || doc["SBDisallowGlassTime"] != true ||
+		doc[disableHomeDoublePressKey] != true || len(doc) != 3 {
 		t.Fatalf("dataCmd -island-fill keep (missing) mismatch: format=%d doc=%#v", format, doc)
 	}
 

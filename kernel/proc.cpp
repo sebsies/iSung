@@ -119,6 +119,8 @@ struct Proc {
   int32_t status;
   int32_t suspend_count;          // > 0: held before entering guest code
   std::atomic<uint32_t> suspend_seq;
+  std::atomic<uint32_t> setsid_state;  // 0 waiting, 1 done, 2 failed
+  int32_t setsid_err;
   uint32_t execs;                 // EVFILT_PROC: images entered (NOTE_EXEC)
   uint32_t forks;                 // children created (NOTE_FORK)
   char path[path::kMax];
@@ -962,15 +964,15 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       }
     }
   }
-  bool setexec = flags & 0x40;
-  const bool want_setpgroup = (flags & 0x02) && !(flags & 0x400);
-  if (want_setpgroup) {
+  const bool setexec = (flags & 0x40) != 0;        // POSIX_SPAWN_SETEXEC
+  const bool want_setsid = (flags & 0x400) != 0;   // POSIX_SPAWN_SETSID
+  const bool want_setpgroup = (flags & 0x02) != 0; // POSIX_SPAWN_SETPGROUP
+  if (!setexec && want_setpgroup) {
     if (spawn_pgroup < 0) return trap::Sys::fail(d::EINVAL_);
-    if (setexec) {
-      // XNU ends the process when SETEXEC cannot set the group (tests/abi/spawn_group.c).
-      // Check before changing credentials, ports or files, and never enter the new image.
-      if (proc::setpgid(0, spawn_pgroup).err) trap::guest_crashed(SIGKILL);
-    } else if (spawn_pgroup > 0) {
+    // XNU applies POSIX_SPAWN_SETPGROUP before POSIX_SPAWN_SETSID: pgroup == 0
+    // makes the child a process-group leader, so setsid always fails with EPERM.
+    if (want_setsid && spawn_pgroup == 0) return trap::Sys::fail(d::EPERM_);
+    if (spawn_pgroup > 0) {
       shm::Hold h(g->lock);
       int32_t self_sid = self().sid ? self().sid : kProcessGroup;
       bool found = false;
@@ -989,6 +991,15 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       }
       if (!found) return trap::Sys::fail(d::EPERM_);
     }
+  }
+  if (setexec && (want_setpgroup || want_setsid)) {
+    bool was_pgroup_leader = false;
+    if (want_setsid) {
+      shm::Hold h(g->lock);
+      was_pgroup_leader = self().pid != 1 && self().pgid == self().pid;
+    }
+    if (want_setpgroup && proc::setpgid(0, spawn_pgroup).err) trap::guest_crashed(SIGKILL);
+    if (want_setsid && (was_pgroup_leader || proc::setsid().err)) trap::guest_crashed(SIGKILL);
   }
   char** argv = copy_strings(a[3]);
   // A relative spawn with a CHDIR/FCHDIR file action resolves in the child's new cwd at
@@ -1129,7 +1140,40 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
         kevent::watch_processes();
       }
     }
-    if (want_setpgroup) {
+    if (want_setsid) {
+      int err = 0;
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+      Proc& child = g->procs[pslot];
+      for (;;) {
+        const uint32_t st = child.setsid_state.load(std::memory_order_acquire);
+        if (st == 1) break;
+        if (st == 2) {
+          shm::Hold h(g->lock);
+          err = child.setsid_err ? child.setsid_err : d::EPERM_;
+          break;
+        }
+        int wst = 0;
+        pid_t w = waitpid(host, &wst, WNOHANG);
+        if (w == host) {
+          shm::Hold h(g->lock);
+          err = child.setsid_err ? child.setsid_err : d::EPERM_;
+          discard_child(pslot, slot, pid, host);
+          return finish(trap::Sys::fail(err));
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+          err = d::ETIMEDOUT_;
+          break;
+        }
+        shm::wait(&child.setsid_state, 0, 50000000LL);
+      }
+      if (err) {
+        ::kill(host, SIGKILL);
+        int wst = 0;
+        while (waitpid(host, &wst, 0) < 0 && errno == EINTR) {}
+        discard_child(pslot, slot, pid, host);
+        return finish(trap::Sys::fail(err));
+      }
+    } else if (want_setpgroup) {
       trap::Sys pr = proc::setpgid(pid, spawn_pgroup);
       if (pr.err) {
         int32_t want_pgid = spawn_pgroup ? spawn_pgroup : pid;
@@ -1238,13 +1282,34 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
         close(fd);
       }
   }
-  if (flags & 0x400) (void)proc::setsid();  // POSIX_SPAWN_SETSID
-  else if (want_setpgroup && !setexec) (void)proc::setpgid(0, spawn_pgroup);  // also set by the parent
+  if (want_setsid) {
+    if (!setexec) {
+      int err = 0;
+      if (want_setpgroup) err = proc::setpgid(0, spawn_pgroup).err;
+      if (!err) err = proc::setsid().err;
+      if (err) {
+        {
+          shm::Hold h(g->lock);
+          self().setsid_err = err;
+        }
+        self().setsid_state.store(2, std::memory_order_release);
+        shm::futex_wake_all(&self().setsid_state);
+        on_exit(127 << 8);
+        _exit(127);
+      }
+    }
+  } else if (want_setpgroup && !setexec) {
+    (void)proc::setpgid(0, spawn_pgroup);  // also set by the parent
+  }
   if (flags & 0x04) {  // POSIX_SPAWN_SETSIGDEF: reset specified signals to SIG_DFL
     guest_signals_reset_default(sigdefault);
   }
   if (flags & 0x08) {  // POSIX_SPAWN_SETSIGMASK: apply signal mask
     guest_signals_set_mask(current_thread(), sigmask);
+  }
+  if (want_setsid && !setexec) {
+    self().setsid_state.store(1, std::memory_order_release);
+    shm::futex_wake_all(&self().setsid_state);
   }
   if (setexec) note_exec();
   if (spawn_proc_type) g_proc_type = spawn_proc_type;
@@ -1462,6 +1527,17 @@ bool cred_of_pid(int32_t pid, Cred* out) {
   Proc* p = by_pid(pid);
   if (!p) return false;
   *out = p->cred;
+  return true;
+}
+
+bool peer_identity_of_host_pid(int32_t host_pid, PeerIdentity* out) {
+  if (!g || host_pid <= 0 || !out) return false;
+  shm::Hold h(g->lock);
+  Proc* p = by_host_pid(host_pid);
+  if (!p) return false;
+  out->pid = p->pid;
+  out->cred = p->cred;
+  out->exited = p->exited;
   return true;
 }
 
@@ -1707,11 +1783,11 @@ uint64_t start_abstime_of(int32_t pid) {
 trap::Sys setsid() {
   pid_t r = ::setsid();
   if (r < 0) {
-    // Allow best-effort fallback only when the first guest process (pid 1) inherited host
-    // process-group leadership from its launcher; real forked children get POSIX EPERM if
-    // already a process group leader.
+    const int saved_errno = errno;
+    // Allow best-effort fallback only when pid 1 inherited host process-group
+    // leadership from its launcher; forked children return POSIX errno directly.
     shm::Hold h(g->lock);
-    if (self().pid != 1 && self().pgid == self().pid) return trap::Sys::fail(d::EPERM_);
+    if (self().pid != 1) return trap::Sys::fail(d::err(saved_errno));
     self().sid = self().pid;
     self().pgid = self().pid;
     self().host_pgid = static_cast<int32_t>(::getpgrp());

@@ -765,6 +765,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     /** Cancel contacts in the mode in which they began. Leave an independent mouse drag alone. */
     private void cancelContacts(long now) {
         endFling();
+        cancelActiveBack();
         if (link == null) return;
         for (int f = 0; f < MAX_FINGERS; f++) {
             if (pointerOfFinger[f] < 0) continue;  // free, or the back gesture's own
@@ -1677,28 +1678,121 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     // swipe as it happens (MainActivity passes on the system's progress), so the page follows
     // the finger. A back with no gesture to follow (the button) does nothing.
 
-    /** A finger slot held by the back swipe, not by a pointer. */
+    /** A finger slot held by the synthetic back/Home swipe, not by a pointer. */
     private static final int SYNTHETIC = -2;
     /** Where a committed back's finger leaves the glass, at least: past iOS's halfway. */
     private static final float BACK_COMMIT_X = 0.6f;
     private static final int BACK_END_STEPS = 4;
-    private static final long BACK_END_STEP_MS = 12;
+    private static final long BACK_END_STEP_MS = 12L;
+    /** Bottom-edge Home gesture mapped from an Android right-edge swipe (API 34+). */
+    static final float HOME_CENTER_X = 0.5f;
+    private static final float HOME_START_LIFT = 0.025f;
+    private static final float HOME_MAX_DRAG_LIFT = 0.65f;
+    private static final float HOME_COMMIT_MIN_TRAVEL = 0.15f;
+    private static final float HOME_COMMIT_Y = 0.65f;
+    private static final int HOME_END_STEPS = 3;
+    private static final long HOME_END_STEP_MS = 10L;
+    private static final float HOME_SWIPE_GAIN = 1.4f;
+    private static final float HOME_PROGRESS_LIFT = 0.35f;
+    private static final int MODE_NONE = 0, MODE_BACK = 1, MODE_HOME = 2;
+
     private int backFinger = -1;       // main thread: the slot of the swipe under way
-    private boolean backEnding;        // main thread: it is moving to its end
-    private float backX, backY;        // where it is on the panel, 0..1
+    private int backStep;              // main thread: 0 while following, 1..steps while ending
+    private int backMode = MODE_NONE;  // main thread: MODE_BACK or MODE_HOME
+    private float backX, backY, backFromX, backToX, backFromY, backToY;
+
+    private final Runnable backStepTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!backHeld() || backStep <= 0) {
+                backStep = 0;
+                return;
+            }
+            int steps = backMode == MODE_HOME ? HOME_END_STEPS : BACK_END_STEPS;
+            long delay = backMode == MODE_HOME ? HOME_END_STEP_MS : BACK_END_STEP_MS;
+            int f = backFinger;
+            int step = backStep;
+            backX = backFromX + (backToX - backFromX) * step / steps;
+            backY = backFromY + (backToY - backFromY) * step / steps;
+            if (step >= steps) {
+                completeBack(backToX, backToY);
+            } else {
+                sendBackTouch(f, PanelLink.MOVE, backX, backY);
+                backStep = step + 1;
+                postDelayed(this, delay);
+            }
+        }
+    };
+
+    static float homeLift(float touchX, int viewWidth, float panelHeight, float progress) {
+        float lift;
+        if (viewWidth > 0 && panelHeight > 0f && Float.isFinite(touchX)) {
+            float dx = Math.max(0f, viewWidth - touchX);
+            lift = (dx / panelHeight) * HOME_SWIPE_GAIN;
+        } else {
+            lift = Float.isFinite(progress) ? Math.max(0f, progress) * HOME_PROGRESS_LIFT : 0f;
+        }
+        return Math.max(0f, Math.min(HOME_MAX_DRAG_LIFT, lift));
+    }
+
+    private float computeHomeLift(float touchX, float progress) {
+        int vw = getWidth();
+        float h;
+        synchronized (lock) { h = screen.height() > 0f ? screen.height() : getHeight(); }
+        return homeLift(touchX, vw, h, progress);
+    }
+
+    private void finishBackNow() {
+        removeCallbacks(backStepTask);
+        if (!backHeld() || backStep <= 0) {
+            backStep = 0;
+            return;
+        }
+        completeBack(backToX, backToY);
+    }
+
+    private void cancelActiveBack() {
+        removeCallbacks(backStepTask);
+        int f = backFinger;
+        backFinger = -1;
+        backStep = 0;
+        backMode = MODE_NONE;
+        if (f >= 0 && f < MAX_FINGERS && pointerOfFinger[f] == SYNTHETIC) {
+            pointerOfFinger[f] = -1;
+            if (link != null) sendBackTouch(f, PanelLink.CANCEL, backX, backY);
+        }
+    }
+
+    private void completeBack(float x, float y) {
+        removeCallbacks(backStepTask);
+        int f = backFinger;
+        backStep = 0;
+        backFinger = -1;
+        backMode = MODE_NONE;
+        if (f >= 0 && f < MAX_FINGERS && pointerOfFinger[f] == SYNTHETIC) {
+            pointerOfFinger[f] = -1;
+            backX = x;
+            backY = y;
+            if (link != null) {
+                sendBackTouch(f, PanelLink.MOVE, backX, backY);
+                sendBackTouch(f, PanelLink.UP, backX, backY);
+            }
+        }
+    }
 
     /**
-     * A back gesture begins from the left or the right edge, the finger at (touchX, touchY)
+     * A back gesture begins from the left edge, the finger at (touchX, touchY)
      * on this view. False if there is no iOS on the panel to take it.
      */
     boolean backStart(float touchX, float touchY) {
         if (!showsIos()) return false;
-        if (backFinger >= 0) return true;  // the last one is still ending
+        finishBackNow();
         endFling();
         int f = fingerOf(SYNTHETIC, true);
         if (f < 0) return true;  // every finger down
         backFinger = f;
-        backEnding = false;
+        backStep = 0;
+        backMode = MODE_BACK;
         backX = 0f;
         backY = panelY(touchY);
         sendBackTouch(f, PanelLink.DOWN, 0f, backY);  // at the rim: iOS sees a finger come in over the edge
@@ -1721,7 +1815,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** The finger moved: as far from the panel's left edge as it is from the edge it came in at. */
     void backMove(float touchX, float touchY) {
-        if (!backHeld() || backEnding) return;
+        if (!backHeld() || backStep != 0 || backMode != MODE_BACK) return;
         float x;
         synchronized (lock) {
             x = (touchX - screen.left) / screen.width();
@@ -1732,28 +1826,66 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     /**
-     * The gesture ends: committed, the finger flicks on past halfway (whatever Android
-     * decided, iOS decides again from where the finger leaves and how fast); cancelled, it
-     * goes back to the edge, and the page with it.
+     * Starts an interactive bottom-edge Home swipe mapped from an Android right-edge back
+     * gesture (API 34+). Drops the synthetic contact at y=1.0 so ikernel tags kFromEdgeTip,
+     * then lifts immediately by at least HOME_START_LIFT.
+     */
+    boolean homeStart(float touchX, float progress) {
+        if (!showsIos()) return false;
+        finishBackNow();
+        endFling();
+        int f = fingerOf(SYNTHETIC, true);
+        if (f < 0) return true;
+        backFinger = f;
+        backStep = 0;
+        backMode = MODE_HOME;
+        backX = HOME_CENTER_X;
+        backY = 1f;
+        sendBackTouch(f, PanelLink.DOWN, backX, backY);
+        homeMoveLift(Math.max(HOME_START_LIFT, computeHomeLift(touchX, progress)));
+        return true;
+    }
+
+    /** Updates the interactive bottom-edge Home swipe as Android reports right-edge progress. */
+    void homeMove(float touchX, float progress) {
+        homeMoveLift(computeHomeLift(touchX, progress));
+    }
+
+    private void homeMoveLift(float lift) {
+        if (!backHeld() || backStep != 0 || backMode != MODE_HOME) return;
+        float clamped = Math.max(0f, Math.min(HOME_MAX_DRAG_LIFT, lift));
+        backX = HOME_CENTER_X;
+        backY = 1f - clamped;
+        sendBackTouch(backFinger, PanelLink.MOVE, backX, backY);
+    }
+
+    /**
+     * The gesture ends: committed, the finger flicks on past halfway (or upward for Home);
+     * cancelled, it returns to the edge.
      */
     void backEnd(boolean commit) {
-        if (!backHeld() || backEnding) return;
-        backEnding = true;
-        final int f = backFinger;
-        final float from = backX, to = commit ? Math.max(backX, BACK_COMMIT_X) : 0f;
-        for (int s = 1; s <= BACK_END_STEPS; ++s) {
-            final int step = s;
-            postDelayed(() -> {
-                if (backFinger != f || !backHeld()) return;
-                backX = from + (to - from) * step / BACK_END_STEPS;
-                sendBackTouch(f, PanelLink.MOVE, backX, backY);
-                if (step == BACK_END_STEPS) {
-                    sendBackTouch(f, PanelLink.UP, backX, backY);
-                    pointerOfFinger[f] = -1;
-                    backFinger = -1;
+        if (!backHeld() || backStep != 0) return;
+        if (backMode == MODE_HOME) {
+            backFromX = backToX = HOME_CENTER_X;
+            backFromY = backY;
+            if (commit) {
+                backToY = Math.max(0.05f, Math.min(backY - HOME_COMMIT_MIN_TRAVEL, HOME_COMMIT_Y));
+            } else {
+                backToY = 1f;
+                if (backFromY >= 0.98f) {
+                    completeBack(HOME_CENTER_X, 1f);
+                    return;
                 }
-            }, s * BACK_END_STEP_MS);
+            }
+            backStep = 1;
+            postDelayed(backStepTask, HOME_END_STEP_MS);
+            return;
         }
+        backFromX = backX;
+        backToX = commit ? Math.max(backX, BACK_COMMIT_X) : 0f;
+        backFromY = backToY = backY;
+        backStep = 1;
+        postDelayed(backStepTask, BACK_END_STEP_MS);
     }
 
     // Use a pointer outside Android's ID range so cancelTouches() also releases this swipe.
@@ -1801,7 +1933,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** The back swipe holds its slot still (a lost link frees every slot). */
     private boolean backHeld() {
-        if (backFinger >= 0 && pointerOfFinger[backFinger] != SYNTHETIC) backFinger = -1;
+        if (backFinger >= 0 && pointerOfFinger[backFinger] != SYNTHETIC) {
+            backFinger = -1;
+            backStep = 0;
+            backMode = MODE_NONE;
+        }
         return backFinger >= 0;
     }
 

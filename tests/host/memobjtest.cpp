@@ -1297,6 +1297,30 @@ int main() {
     vm::release(peer2_va, len);
   }
 
+  // Overlapping VM_COPY make_entry must not clobber an active/committed CoW snapshot's orig_prot.
+  {
+    const uint64_t len = 16384;
+    const uint64_t src = 0x402800000ull;
+    if (mmap(reinterpret_cast<void*>(src), len, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+      fatal("map cow guard overlap source");
+    memset(reinterpret_cast<void*>(src), 0x42, len);
+    uint64_t sz1 = len, sz2 = len / 2;
+    uint32_t port1 = 0, port2 = 0;
+    check(memobj::make_entry(&sz1, src, PROT_READ | PROT_WRITE | 0x200000u, 0, &port1) == 0 && port1 != 0,
+          "cow guard: initial VM_COPY snapshot succeeds");
+    check(memobj::make_entry(&sz2, src + len / 2, PROT_READ | 0x200000u, 0, &port2) == 0 && port2 != 0,
+          "cow guard: overlapping VM_COPY snapshot succeeds");
+    check(memobj::on_write_fault(src),
+          "cow guard: write fault restores writable mapping");
+    *reinterpret_cast<uint8_t*>(src) = 0x99;
+    check(*reinterpret_cast<const uint8_t*>(src) == 0x99,
+          "cow guard: guest write succeeds after recovery");
+    if (port2) ipc::port_deallocate(port2);
+    if (port1) ipc::port_deallocate(port1);
+    vm::release(src, len);
+  }
+
   cleanup_dir(path::g_shm_dir);
   printf("memobjtest: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;

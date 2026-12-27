@@ -9,6 +9,7 @@
 #include <linux/errqueue.h>
 #include <linux/tcp.h>
 #include <net/if.h>
+#include <signal.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
@@ -2679,6 +2680,78 @@ Sys reuse_socket_option(int fd, const uint64_t* a, bool get, bool is_reuseport) 
   return Sys::ok();
 }
 
+// Darwin AF_UNIX SOL_LOCAL (level 0) peer identity options (XNU bsd/sys/un.h) and
+// struct xucred layout (XNU bsd/sys/ucred.h).
+constexpr int kLocalPeerCred = 1;
+constexpr int kLocalPeerPid = 2;
+constexpr int kLocalPeerEpid = 3;
+constexpr int kLocalPeerToken = 6;
+constexpr uint32_t kXucredVersion = 0;
+
+struct DarwinXucred {
+  uint32_t cr_version;
+  uint32_t cr_uid;
+  int16_t cr_ngroups;
+  int16_t pad;
+  uint32_t cr_groups[16];
+};
+static_assert(sizeof(DarwinXucred) == 76);
+static_assert(offsetof(DarwinXucred, cr_version) == 0);
+static_assert(offsetof(DarwinXucred, cr_uid) == 4);
+static_assert(offsetof(DarwinXucred, cr_ngroups) == 8);
+static_assert(offsetof(DarwinXucred, cr_groups) == 12);
+
+bool runs_outside_guest(pid_t host_pid) {
+  if (kill(host_pid, 0) < 0) return errno == EPERM;
+  char exe[32];
+  struct stat peer, own;
+  snprintf(exe, sizeof exe, "/proc/%d/exe", static_cast<int>(host_pid));
+  if (stat(exe, &peer) < 0) return errno == EACCES || errno == EPERM;
+  return stat("/proc/self/exe", &own) == 0 && (peer.st_dev != own.st_dev || peer.st_ino != own.st_ino);
+}
+
+Sys local_peer_option(int fd, int opt, const uint64_t* a, bool get) {
+  if (!get) {
+    if (!a[3] && static_cast<uint32_t>(a[4]) != 0) return Sys::fail(d::EFAULT_);
+    return Sys::fail(d::EOPNOTSUPP_);
+  }
+  socklen_t cap = 0;
+  if (a[3] && !copy_in(&cap, a[4], sizeof cap)) return Sys::fail(d::EFAULT_);
+  if (opt == kLocalPeerCred) {
+    int stype = 0;
+    socklen_t slen = sizeof stype;
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &stype, &slen) < 0) return Sys::fail(d::err(errno));
+    if (stype != SOCK_STREAM) return Sys::fail(d::EINVAL_);
+  }
+  int listening = 0;
+  socklen_t llen = sizeof listening;
+  if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &llen) == 0 && listening)
+    return Sys::fail(d::ENOTCONN_);
+  ucred peer{};
+  socklen_t peer_len = sizeof peer;
+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &peer_len) < 0)
+    return Sys::fail(d::err(errno));
+  if (peer.pid <= 0) return Sys::fail(d::ENOTCONN_);
+  proc::PeerIdentity id{};
+  if (!proc::peer_identity_of_host_pid(peer.pid, &id) || id.pid <= 0)
+    return Sys::fail(runs_outside_guest(peer.pid) ? d::ESRCH_ : d::ENOTCONN_);
+  if (id.exited && opt != kLocalPeerCred) return Sys::fail(d::ENOTCONN_);
+  if (opt == kLocalPeerPid || opt == kLocalPeerEpid) return option_result(a, id.pid, cap);
+  if (opt == kLocalPeerCred) {
+    DarwinXucred xu{};
+    xu.cr_version = kXucredVersion;
+    xu.cr_uid = id.cred.euid;
+    xu.cr_ngroups = 1;
+    xu.cr_groups[0] = id.cred.egid;
+    return option_result(a, xu, cap);
+  }
+  const int32_t asid = proc::asid_of_pid(id.pid);
+  int32_t tok[8] = {trap::audit_auid_of(asid), static_cast<int32_t>(id.cred.euid),
+                    static_cast<int32_t>(id.cred.egid), static_cast<int32_t>(id.cred.ruid),
+                    static_cast<int32_t>(id.cred.rgid), id.pid, asid, 1};
+  return option_result(a, tok, cap);
+}
+
 Sys socket_option(int fd, const uint64_t* a, bool get) {
   int level = a[1], opt = a[2];
   int domain;
@@ -2693,6 +2766,12 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       if (n) memset(gp<void>(a[3]), 0, n);
     }
     return Sys::ok();
+  }
+  if (domain == AF_UNIX && level == 0 &&
+      (opt == kLocalPeerCred || opt == kLocalPeerPid || opt == kLocalPeerEpid ||
+       opt == kLocalPeerToken) &&
+      !net_route_fd(fd) && lo_bound_port(fd) < 0) {
+    return local_peer_option(fd, opt, a, get);
   }
   // A private loopback socket (lo_convert) has its socket-level options, time limits included.
   // SO_TYPE describes the socket itself, even for local socket pairs.  Programs

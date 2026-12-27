@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -100,12 +101,23 @@ uint64_t absolute_time() { return mock_time; }
 namespace identity {
 bool ios() { return false; }
 }  // namespace identity
+static proc::PeerIdentity mock_peer{};
+static bool mock_peer_present = false;
+static int32_t mock_peer_asid = 100007;
+static int32_t mock_peer_auid = 501;
+
 namespace proc {
 Cred& cred() {
   static Cred c{};
   return c;
 }
 int32_t self_pid() { return 10; }
+int32_t asid_of_pid(int32_t) { return mock_peer_asid; }
+bool peer_identity_of_host_pid(int32_t host_pid, PeerIdentity* out) {
+  if (!mock_peer_present || host_pid != getpid() || !out) return false;
+  *out = mock_peer;
+  return true;
+}
 uint64_t start_abstime_of(int32_t) { return 500; }
 int snapshot_net(NetSnapshot* out, int max_out) {
   if (!out || max_out < 1) return 0;
@@ -126,6 +138,7 @@ int snapshot_net(NetSnapshot* out, int max_out) {
 namespace idroid::trap {
 bool net_call(int n, const uint64_t* a, Sys* out);
 uint32_t net_ipv4_source() { return route_addr; }
+int32_t audit_auid_of(int32_t asid) { return asid == mock_peer_asid ? mock_peer_auid : -1; }
 bool copy_in(void* dst, uint64_t src, size_t n) {
   if (!vm::range_in_guest(src, n)) return false;
   memcpy(dst, reinterpret_cast<void*>(src), n);
@@ -1350,6 +1363,109 @@ int main() {
       close(icmp6_dup);
       trap::net_fd_closed(icmp6_fd);
       close(icmp6_fd);
+    }
+  }
+
+  // AF_UNIX SOL_LOCAL peer identity options (LOCAL_PEERCRED/PID/EPID/TOKEN).
+  {
+    int sv[2] = {-1, -1};
+    check("socketpair for LOCAL_PEER*", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] >= 0) {
+      mock_peer_present = true;
+      mock_peer.pid = 77;
+      mock_peer.cred = {501, 502, 501, 20, 21, 20};
+      mock_peer.exited = false;
+      mock_peer_asid = 100007;
+      mock_peer_auid = 501;
+
+      auto get_opt = [&](int fd, int opt, uint32_t cap) -> trap::Sys {
+        memcpy(gmem + 6400, &cap, 4);
+        memset(gmem + 6416, 0, 128);
+        uint64_t a[5] = {static_cast<uint64_t>(fd), 0, static_cast<uint64_t>(opt),
+                         reinterpret_cast<uint64_t>(gmem + 6416),
+                         reinterpret_cast<uint64_t>(gmem + 6400)};
+        trap::Sys out{};
+        trap::net_call(B_getsockopt, a, &out);
+        return out;
+      };
+
+      int32_t pid = 0, epid = 0;
+      uint32_t len = 0;
+      auto rpid = get_opt(sv[0], 2, 4);
+      memcpy(&pid, gmem + 6416, 4);
+      memcpy(&len, gmem + 6400, 4);
+      auto repid = get_opt(sv[0], 3, 4);
+      memcpy(&epid, gmem + 6416, 4);
+      check("LOCAL_PEERPID and LOCAL_PEEREPID return guest pid",
+            !rpid.err && !repid.err && len == 4 && pid == 77 && epid == 77);
+
+      auto rcred = get_opt(sv[0], 1, 76);
+      uint32_t ver = 9, uid = 0, grp0 = 0;
+      int16_t ng = 0;
+      memcpy(&ver, gmem + 6416 + 0, 4);
+      memcpy(&uid, gmem + 6416 + 4, 4);
+      memcpy(&ng, gmem + 6416 + 8, 2);
+      memcpy(&grp0, gmem + 6416 + 12, 4);
+      memcpy(&len, gmem + 6400, 4);
+      check("LOCAL_PEERCRED returns 76-byte xucred",
+            !rcred.err && len == 76 && ver == 0 && uid == 502 && ng == 1 && grp0 == 21);
+
+      auto rtok = get_opt(sv[0], 6, 32);
+      int32_t tok[8] = {};
+      memcpy(tok, gmem + 6416, 32);
+      memcpy(&len, gmem + 6400, 4);
+      check("LOCAL_PEERTOKEN returns matching 32-byte audit_token_t",
+            !rtok.err && len == 32 && tok[0] == 501 && tok[1] == 502 && tok[2] == 21 &&
+                tok[3] == 501 && tok[4] == 20 && tok[5] == 77 && tok[6] == 100007 && tok[7] == 1);
+
+      uint64_t seta[5] = {static_cast<uint64_t>(sv[0]), 0, 2,
+                          reinterpret_cast<uint64_t>(gmem + 6416), 4};
+      trap::Sys rset{};
+      trap::net_call(B_setsockopt, seta, &rset);
+      check("setsockopt LOCAL_PEERPID returns EOPNOTSUPP", rset.err == darwin::EOPNOTSUPP_);
+
+      mock_peer_present = false;
+      close(sv[0]);
+      close(sv[1]);
+    }
+
+    int dsv[2] = {-1, -1};
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, dsv) == 0) {
+      uint32_t cap = 76;
+      memcpy(gmem + 6400, &cap, 4);
+      uint64_t a[5] = {static_cast<uint64_t>(dsv[0]), 0, 1,
+                       reinterpret_cast<uint64_t>(gmem + 6416),
+                       reinterpret_cast<uint64_t>(gmem + 6400)};
+      trap::Sys out{};
+      trap::net_call(B_getsockopt, a, &out);
+      check("LOCAL_PEERCRED on SOCK_DGRAM returns EINVAL", out.err == darwin::EINVAL_);
+      close(dsv[0]);
+      close(dsv[1]);
+    }
+
+    int lfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (lfd >= 0) {
+      char spath[] = "/tmp/socktest-lp-XXXXXX";
+      int tfd = mkstemp(spath);
+      if (tfd >= 0) {
+        close(tfd);
+        unlink(spath);
+        sockaddr_un sun{};
+        sun.sun_family = AF_UNIX;
+        snprintf(sun.sun_path, sizeof sun.sun_path, "%s", spath);
+        if (bind(lfd, reinterpret_cast<sockaddr*>(&sun), sizeof sun) == 0 && listen(lfd, 1) == 0) {
+          uint32_t cap = 4;
+          memcpy(gmem + 6400, &cap, 4);
+          uint64_t a[5] = {static_cast<uint64_t>(lfd), 0, 2,
+                           reinterpret_cast<uint64_t>(gmem + 6416),
+                           reinterpret_cast<uint64_t>(gmem + 6400)};
+          trap::Sys out{};
+          trap::net_call(B_getsockopt, a, &out);
+          check("LOCAL_PEERPID on listening socket returns ENOTCONN", out.err == darwin::ENOTCONN_);
+        }
+        unlink(spath);
+      }
+      close(lfd);
     }
   }
 

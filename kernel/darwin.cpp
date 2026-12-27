@@ -51,7 +51,7 @@ int err(int e) {
     case ECONNRESET: return 54;
     case ENOBUFS: return 55;
     case EISCONN: return 56;
-    case ENOTCONN: return 57;
+    case ENOTCONN: return ENOTCONN_;
     case ESHUTDOWN: return 58;
     case ETOOMANYREFS: return 59;
     case ETIMEDOUT: return ETIMEDOUT_;
