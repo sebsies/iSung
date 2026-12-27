@@ -19,6 +19,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -53,6 +54,7 @@ public final class SetupActivity extends Activity {
     private CharSequence stepTitle = "";
     private LinearLayout body;
     private LinearLayout currentCheckCard;
+    private LinearLayout headerMeta;
     private LinearLayout dotsRow;
     private android.widget.ScrollView scroll;
     private Button back, next;
@@ -88,6 +90,10 @@ public final class SetupActivity extends Activity {
         scroll = scaffold.scroll;
         body = scaffold.body;
 
+        headerMeta = new LinearLayout(this);
+        headerMeta.setOrientation(LinearLayout.VERTICAL);
+        headerMeta.setGravity(Gravity.CENTER_HORIZONTAL);
+
         stepLabel = new TextView(this);
         stepLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         stepLabel.setTextColor(ui.accent);
@@ -97,8 +103,18 @@ public final class SetupActivity extends Activity {
         stepBg.setCornerRadius(dp(12));
         stepLabel.setBackground(stepBg);
         stepLabel.setPadding(dp(12), dp(4), dp(12), dp(4));
+        headerMeta.addView(stepLabel, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Floating glass bottom navigation capsule with Back pill, step indicator dots, and Next CTA.
+        dotsRow = new LinearLayout(this);
+        dotsRow.setOrientation(LinearLayout.HORIZONTAL);
+        dotsRow.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams dotsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dotsLp.topMargin = dp(10);
+        headerMeta.addView(dotsRow, dotsLp);
+
+        // Floating glass bottom navigation capsule with single-line Back pill, spacer, and Next CTA.
         LinearLayout navBar = new LinearLayout(this);
         navBar.setOrientation(LinearLayout.HORIZONTAL);
         navBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -108,6 +124,8 @@ public final class SetupActivity extends Activity {
 
         back = new Button(this);
         back.setText(R.string.back);
+        back.setSingleLine(true);
+        back.setEllipsize(TextUtils.TruncateAt.END);
         back.setOnClickListener(v -> {
             java.util.List<Step> steps = steps();
             int at = steps.indexOf(step);
@@ -116,12 +134,11 @@ public final class SetupActivity extends Activity {
         flat(back);
         navBar.addView(back);
 
-        dotsRow = new LinearLayout(this);
-        dotsRow.setOrientation(LinearLayout.HORIZONTAL);
-        dotsRow.setGravity(Gravity.CENTER);
-        navBar.addView(dotsRow, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        navBar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
 
         next = new Button(this);
+        next.setSingleLine(true);
+        next.setEllipsize(TextUtils.TruncateAt.END);
         primary(next);
         navBar.addView(next);
 
@@ -205,6 +222,10 @@ public final class SetupActivity extends Activity {
         java.util.List<Step> steps = steps();
         int n = steps.indexOf(step), of = steps.size() - 1;
         stepLabel.setText(n <= 0 ? "" : getString(R.string.setup_step, n, of));
+        stepLabel.setVisibility(n <= 0 ? View.GONE : View.VISIBLE);
+        LinearLayout.LayoutParams dotsLp = (LinearLayout.LayoutParams) dotsRow.getLayoutParams();
+        dotsLp.topMargin = n <= 0 ? 0 : dp(10);
+        dotsRow.setLayoutParams(dotsLp);
         updateDots(n, steps.size());
         back.setVisibility(n <= 0 ? View.INVISIBLE : View.VISIBLE);
         back.setEnabled(!DownloadService.running());
@@ -232,7 +253,7 @@ public final class SetupActivity extends Activity {
                 notice(); break;
             case FIRST_BOOT: firstBoot(); break;
         }
-        scaffold.setHeader(stepTitle, n <= 0 ? null : stepLabel, null);
+        scaffold.setHeader(stepTitle, headerMeta, null);
         next.setAlpha(next.isEnabled() ? 1f : 0.4f);
     }
 
@@ -567,6 +588,7 @@ public final class SetupActivity extends Activity {
             case ADB: item(R.string.phantom_item, getString(R.string.phantom_adb_confirmed), GREEN); break;
             case ON: item(R.string.phantom_item, getString(R.string.phantom_on), RED); break;
         }
+        currentCheckCard = null;
         if (p == Setup.Phantom.ON) {
             // The monitor flag cannot distinguish a stock cap from one raised via device_config.
             text(body, getString(R.string.phantom_adb_verify, getString(R.string.phantom_did_adb)), 15, WHITE);
@@ -604,7 +626,9 @@ public final class SetupActivity extends Activity {
         }
 
         boolean battery = Setup.batteryUnrestricted(this);
+        currentCheckCard = checkCard();
         item(R.string.battery_item, getString(battery ? R.string.battery_off : R.string.battery_on), battery ? GREEN : AMBER);
+        currentCheckCard = null;
         if (!battery)
             button(body, getString(R.string.battery_allow), v -> {
                 try {
@@ -698,7 +722,9 @@ public final class SetupActivity extends Activity {
         }
         if (DownloadService.installing() || FirmwareDownload.downloaded(this)) {
             // Downloaded: made into the root on this device (FirmwareInstall), which takes minutes.
+            currentCheckCard = checkCard();
             item(R.string.firmware_title, getString(R.string.firmware_downloaded), GREEN);
+            currentCheckCard = null;
             text(body, getString(R.string.install_body), 15, WHITE);
             if (DownloadService.installing() || DownloadService.running()) {
                 progress = ui.progress(body, dp(20));

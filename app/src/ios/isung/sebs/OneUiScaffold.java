@@ -264,7 +264,7 @@ final class OneUiScaffold extends FrameLayout {
                 : (edgeToEdge ? Math.max(insetBottom, insetIme) + ui.dp(28) : ui.dp(24));
 
         contentRoot.setPadding(effectiveLeft, effectiveTop, effectiveRight, extraBottom);
-        body.setPadding(horizPad, ui.dp(4), horizPad, ui.dp(8));
+        body.setPadding(horizPad, startCollapsed ? ui.dp(62) : ui.dp(4), horizPad, ui.dp(8));
 
         int headerTop = startCollapsed ? ui.dp(56) : ui.dp(68);
         expandedHeader.setPadding(ui.dp(24), headerTop, ui.dp(24), ui.dp(18));

@@ -121,6 +121,7 @@ final class Dialogs {
             final AlertDialog dialog = super.create();
             Window w = dialog.getWindow();
             if (w != null) {
+                styleBottomWindow(w, dialog.getContext(), 420);
                 w.getDecorView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                     @Override public void onViewAttachedToWindow(View v) {
                         polishAlertViews(dialog);
