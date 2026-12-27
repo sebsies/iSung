@@ -275,6 +275,7 @@ int main(int argc, char** argv) {
   }
   cpu_topo::init();
   shm::init();
+  path::init_root_cache_gen(shm::make<std::atomic<uint32_t>>());
   trap::init_status_lock();  // serialize file status flag updates across guest processes
   trap::init_ino_cache();  // before the first fork: shared fsgetpath/openbyid inode cache
   iokit::init_panel_power();

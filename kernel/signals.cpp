@@ -33,6 +33,7 @@
 #include "darwin.h"
 #include "isa_compat.h"
 #include "kevent.h"
+#include "launch_boost.h"
 #include "loader.h"
 #include "log.h"
 #include "memobj.h"
@@ -93,7 +94,11 @@ int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(v
     if (lsig > 0) sigaddset(&set, lsig);
   }
   pthread_sigmask(SIG_BLOCK, &set, &old);
-  int r = pthread_create(t, attr, main, arg);
+  int r;
+  {
+    launch_boost::CloneGuard boost_guard;
+    r = pthread_create(t, attr, main, arg);
+  }
   pthread_sigmask(SIG_SETMASK, &old, nullptr);
   return r;
 }
@@ -185,6 +190,7 @@ int32_t load(const int32_t* w) { return __atomic_load_n(w, __ATOMIC_SEQ_CST); }
 
 // Stands still with the guest registers `uc` while the thread is suspended.
 void park(ThreadHost* th, ucontext_t* uc) {
+  launch_boost::end();
   int saved = errno;
   for (;;) {
     th->stopped_uc = uc;

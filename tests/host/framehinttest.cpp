@@ -680,6 +680,82 @@ void test_timeout_samples() {
         "a second of only timeouts logs them without a swap-to-picture sample");
 }
 
+void test_launch_boost() {
+  constexpr int64_t ms = 1000000;
+  constexpr int64_t period = 8333333;           // 120 Hz
+  constexpr int64_t target = (period * 3) / 4;  // 6.25 ms
+
+  // 1) Immediate boost after session exists, launch floor bridges short frames, cooldown gates bursts.
+  {
+    Fake fake;
+    g = &fake;
+    fake.threads = {101};
+    FrameHint hint(seam_say, test_seams(), &fake);
+
+    // Pre-first-frame notify_launch must not create a session or notify prematurely.
+    hint.notify_launch();
+    check(fake.creates == 0 && fake.workload_increases.empty() && fake.reports.empty(),
+          "launch boost before first frame does not create session prematurely");
+
+    fake.now = 1000 * ms;
+    hint.report(1 * ms, period);
+    fake.workload_increases.clear();
+    fake.reports.clear();
+
+    fake.now += 5 * ms;
+    hint.notify_launch();
+    check(fake.workload_increases.size() == 1 &&
+              fake.workload_increases[0].name == "idroid-launch" &&
+              fake.workload_increases[0].cpu && fake.workload_increases[0].gpu,
+          "notify_launch emits idroid-launch workload increase immediately");
+    check(fake.reports.size() == 1 && fake.reports.back() == target * 2,
+          "notify_launch immediately reports 2x target work duration");
+
+    // Short frame within 100 ms floor is raised to 2x target.
+    fake.now += 20 * ms;
+    hint.report(1 * ms, period);
+    check(fake.reports.back() == target * 2,
+          "launch floor bridges short frames within 100 ms");
+
+    // Burst launch inside 100 ms cooldown is ignored.
+    fake.workload_increases.clear();
+    fake.reports.clear();
+    fake.now += 20 * ms;
+    hint.notify_launch();
+    check(fake.workload_increases.empty() && fake.reports.empty(),
+          "notify_launch ignores burst calls within 100 ms cooldown");
+
+    // After floor expires (>100 ms), short frame reports its real duration.
+    fake.now += 70 * ms;
+    hint.report(1 * ms, period);
+    check(fake.reports.back() == 1 * ms,
+          "launch floor clears cleanly after 100 ms");
+
+    // After cooldown expires, another launch boosts again.
+    fake.workload_increases.clear();
+    fake.reports.clear();
+    hint.notify_launch();
+    check(fake.workload_increases.size() == 1 && fake.reports.size() == 1 &&
+              fake.reports.back() == target * 2,
+          "notify_launch boosts again after cooldown expires");
+  }
+
+  // 2) Unsupported HAL stays silent.
+  {
+    Fake fake;
+    g = &fake;
+    fake.preferred_rate = -1;
+    fake.threads = {101};
+    FrameHint hint(seam_say, api36_seams(), &fake);
+    hint.report(1 * ms, period);
+    fake.workload_increases.clear();
+    fake.reports.clear();
+    hint.notify_launch();
+    check(fake.workload_increases.empty() && fake.reports.empty(),
+          "notify_launch is a no-op when power HAL has no hint sessions");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -702,6 +778,7 @@ int main() {
   test_workload_spike_gating();
   test_preferred_rate_bailout();
   test_async_scan();
+  test_launch_boost();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

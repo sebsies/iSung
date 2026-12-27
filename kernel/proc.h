@@ -43,6 +43,9 @@ void on_exit(int status);
 void stay_if_ending();
 
 trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a);
+// True when this process was spawned with POSIX_SPAWN_PROC_TYPE_APP_DEFAULT (0x100) or
+// APP_TAL (0x200). Inherited across fork and spawns that specify no process type.
+bool spawned_as_app();
 trap::Sys execve(trap::Ctx& c, const uint64_t* a);
 trap::Sys fork();
 trap::Sys wait4(trap::Ctx& c, const uint64_t* a);

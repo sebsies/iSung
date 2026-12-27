@@ -21,6 +21,7 @@ PREBUILT_TESTS="
   keventservicetest
   locktest
   pathtest
+  readaheadtest
   scalertest
   semtest
   stattest
@@ -59,6 +60,7 @@ HOST_TESTS="
   keventservicetest
   vulkanadapttest
   gpuperftest
+  readaheadtest
   cputopotest
   iosurfacetest
   plainformtest
@@ -174,6 +176,7 @@ if [ -x "$CXX" ]; then
   spawn "$(dirname "$CXX")/clang" --target=aarch64-linux-android33 -std=gnu11 -O2 -static \
     tests/host/vulkanadapttest.c -o build/host/vulkanadapttest
   link_test gpuperftest    tests/host/gpuperftest.cpp
+  link_test readaheadtest  tests/host/readaheadtest.cpp
   link_test cputopotest    tests/host/cputopotest.cpp
   link_test iosurfacetest  tests/host/iosurfacetest.cpp "$OBJ/iosurface.o"
   link_test plainformtest  tests/host/plainformtest.cpp
@@ -277,8 +280,12 @@ if [ "$TARGET" = local ] && [ ! -x build/host/gpuperftest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     tests/host/gpuperftest.cpp -o build/host/gpuperftest
 fi
-if [ "$TARGET" = local ] && [ ! -x build/host/cputopotest ]; then
+if [ "$TARGET" = local ] && [ ! -x build/host/readaheadtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/readaheadtest.cpp -o build/host/readaheadtest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/cputopotest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     tests/host/cputopotest.cpp -o build/host/cputopotest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/iosurfacetest ]; then

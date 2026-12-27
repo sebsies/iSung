@@ -1,0 +1,735 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sebs_ <171742716+sebsies@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 18:48:00 +0000
+Subject: [PATCH] Runtime: persist hot render-record manifest and preload
+ decoded entries on reaper
+
+Signed-off-by: sebs_ <171742716+sebsies@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/cache.rs    | 537 +++++++++++++++++---
+ crates/metal2vulkan-runtime/src/pipeline.rs |   2 +-
+ crates/metal2vulkan-runtime/src/reaper.rs   |  24 +-
+ 3 files changed, 474 insertions(+), 89 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/cache.rs b/crates/metal2vulkan-runtime/src/cache.rs
+index 5247fbd0ff4d16bfce1074e8c2f4942c53532f5c..8e87315fa03a09fd880d98d9eda7a177927137e5 100644
+--- a/crates/metal2vulkan-runtime/src/cache.rs
++++ b/crates/metal2vulkan-runtime/src/cache.rs
+@@ -146,8 +146,8 @@ use crate::times::host_time;
+ use ash::vk;
+ use metal2vulkan::cache::{Hash256, ARTIFACT_FORMAT_VERSION, SEMANTICS_VERSION};
+ use metal2vulkan::error::PartialThreadgroupsCause;
+-use metal2vulkan::library::CompiledFunction;
+-use std::collections::{HashMap, VecDeque};
++use metal2vulkan::library::{CompiledFunction, FunctionCompileKey};
++use std::collections::{HashMap, HashSet, VecDeque};
+ use std::hash::Hash;
+ use std::fs::{self, File};
+ use std::io::{self, ErrorKind, Read, Write};
+@@ -549,6 +549,14 @@ impl Store {
+         None
+     }
+ 
++    /// Reads `file` from the young generation alone without counting a foreground lookup or
++    /// touching old-generation promotion state; used for background cache preloading.
++    fn read_young(&self, file: &str) -> Option<Vec<u8>> {
++        let young = self.young()?;
++        let path = self.generation(young).join(file);
++        read_fitting(&path, |_| true).ok().flatten()
++    }
++
+     /// Moves `from`, `len` bytes, into young as `file`.
+     fn promote(self: &Arc<Self>, from: &Path, file: &str, len: u64) {
+         let Some(young) = self.reserve(len) else {
+@@ -1076,10 +1084,83 @@ impl<T> CacheHit<T> {
+ /// when multiple render pipelines share the same vertex/fragment shaders or records.
+ const HOT_TRANSLATIONS_CAP: usize = 512;
+ const HOT_RECORDS_CAP: usize = 1024;
++const HOT_MANIFEST_FILE: &str = "hot-renders-v1";
++const HOT_MANIFEST_MAGIC: &[u8; 8] = b"m2vhot1\0";
++const HOT_MANIFEST_CAP: usize = 512;
++const HOT_MANIFEST_ENTRY_LEN: usize = 33;
++
++#[derive(Default)]
++struct HotManifest {
++    seen: Vec<Hash256>,
++    seen_set: HashSet<Hash256>,
++    flushed: usize,
++}
++
++#[derive(Default)]
++struct Preload {
++    records: VecDeque<Hash256>,
++    translations: VecDeque<Hash256>,
++    queued_translations: HashSet<Hash256>,
++}
++
++fn encode_hot_manifest(entries: &[Hash256]) -> Vec<u8> {
++    let count = entries.len().min(HOT_MANIFEST_CAP);
++    let mut bytes = Vec::with_capacity(20 + count * HOT_MANIFEST_ENTRY_LEN + 8);
++    bytes.extend_from_slice(HOT_MANIFEST_MAGIC);
++    bytes.extend_from_slice(&SEMANTICS_VERSION.to_le_bytes());
++    bytes.extend_from_slice(&ARTIFACT_FORMAT_VERSION.to_le_bytes());
++    bytes.extend_from_slice(&(count as u32).to_le_bytes());
++    for content in &entries[..count] {
++        bytes.extend_from_slice(content);
++        bytes.push(0u8);
++    }
++    let sum = checksum(&bytes);
++    bytes.extend_from_slice(&sum.to_le_bytes());
++    bytes
++}
++
++fn decode_hot_manifest(bytes: &[u8]) -> Option<Vec<Hash256>> {
++    let (body, sum) = bytes.split_last_chunk::<8>()?;
++    if u64::from_le_bytes(*sum) != checksum(body) {
++        return None;
++    }
++    let (magic, rest) = body.split_first_chunk::<8>()?;
++    let (semantics, rest) = rest.split_first_chunk::<4>()?;
++    let (artifact, rest) = rest.split_first_chunk::<4>()?;
++    let (count, mut rest) = rest.split_first_chunk::<4>()?;
++    if magic != HOT_MANIFEST_MAGIC
++        || u32::from_le_bytes(*semantics) != SEMANTICS_VERSION
++        || u32::from_le_bytes(*artifact) != ARTIFACT_FORMAT_VERSION
++    {
++        return None;
++    }
++    let count = u32::from_le_bytes(*count) as usize;
++    if count > HOT_MANIFEST_CAP || rest.len() != count * HOT_MANIFEST_ENTRY_LEN {
++        return None;
++    }
++    let mut out = Vec::with_capacity(count);
++    for _ in 0..count {
++        let (content, tail) = rest.split_first_chunk::<32>()?;
++        let (&extended, tail) = tail.split_first()?;
++        if extended != 0 {
++            return None;
++        }
++        out.push(*content);
++        rest = tail;
++    }
++    Some(out)
++}
++
++struct HotEntry<V> {
++    value: V,
++    /// True when populated by background preloading from the on-disk store and not yet consumed by
++    /// a foreground lookup, so the first foreground consumer counts the store read once.
++    uncounted_store: bool,
++}
+ 
+ struct HotCache<K, V> {
+     cap: usize,
+-    entries: HashMap<K, V>,
++    entries: HashMap<K, HotEntry<V>>,
+     order: VecDeque<K>,
+ }
+ 
+@@ -1092,23 +1173,59 @@ impl<K: Eq + Hash + Copy, V: Clone> HotCache<K, V> {
+         }
+     }
+ 
+-    fn get(&self, key: &K) -> Option<V> {
+-        self.entries.get(key).cloned()
++    fn peek(&self, key: &K) -> Option<V> {
++        self.entries.get(key).map(|entry| entry.value.clone())
++    }
++
++    fn get_hit(&mut self, key: &K) -> Option<CacheHit<V>> {
++        let entry = self.entries.get_mut(key)?;
++        if entry.uncounted_store {
++            entry.uncounted_store = false;
++            Some(CacheHit::Store(entry.value.clone()))
++        } else {
++            Some(CacheHit::Memory(entry.value.clone()))
++        }
+     }
+ 
+     fn insert(&mut self, key: K, value: V) {
+         if let Some(slot) = self.entries.get_mut(&key) {
+-            *slot = value;
++            slot.value = value;
++            slot.uncounted_store = false;
+             return;
+         }
++        self.evict_for_room();
++        self.entries.insert(
++            key,
++            HotEntry {
++                value,
++                uncounted_store: false,
++            },
++        );
++        self.order.push_back(key);
++    }
++
++    fn insert_preloaded(&mut self, key: K, value: V) {
++        if self.entries.contains_key(&key) {
++            return;
++        }
++        self.evict_for_room();
++        self.entries.insert(
++            key,
++            HotEntry {
++                value,
++                uncounted_store: true,
++            },
++        );
++        self.order.push_back(key);
++    }
++
++    fn evict_for_room(&mut self) {
+         while self.entries.len() >= self.cap {
+             let Some(evict) = self.order.pop_front() else {
+                 break;
+             };
+             self.entries.remove(&evict);
+         }
+-        self.entries.insert(key, value);
+-        self.order.push_back(key);
+     }
+ 
+     fn remove(&mut self, key: &K) {
+@@ -1126,6 +1243,12 @@ pub(crate) struct Caches {
+     hot_translations: Mutex<HotCache<Hash256, CompiledFunction>>,
+     /// In-memory front-end for render content `Lowerings` records keyed by `content`.
+     hot_records: Mutex<HotCache<Hash256, Lowerings>>,
++    /// First-access order of render records seen in this run, persisted for next-boot preloading.
++    hot_manifest: Mutex<HotManifest>,
++    /// Queue of hot render records and referenced translations to pre-decode on the reaper thread.
++    preload: Mutex<Preload>,
++    /// Fast check whether `preload` has remaining items (avoids locking in the reaper loop).
++    preload_pending: AtomicBool,
+     /// The cache directory, where there is one.
+     dir: Option<PathBuf>,
+     /// The device's blob in it, named once the reaper has read the device's header.
+@@ -1461,6 +1584,9 @@ impl Caches {
+                 .map(|dir| Store::open(dir.to_owned(), cap, counters.clone(), Versions::BUILT)),
+             hot_translations: Mutex::new(HotCache::new(HOT_TRANSLATIONS_CAP)),
+             hot_records: Mutex::new(HotCache::new(HOT_RECORDS_CAP)),
++            hot_manifest: Mutex::new(HotManifest::default()),
++            preload: Mutex::new(Preload::default()),
++            preload_pending: AtomicBool::new(false),
+             dir: dir.map(Path::to_owned),
+             blob: OnceLock::new(),
+             header: OnceLock::new(),
+@@ -1520,7 +1646,6 @@ impl Caches {
+     }
+ 
+     /// Creations that have not ended, those waiting for [`Caches::creations`] among them.
+-    #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+     pub(crate) fn creating(&self) -> usize {
+         self.creating.load(SeqCst)
+     }
+@@ -1654,18 +1779,162 @@ impl Caches {
+     /// removed, a miss.
+     pub(crate) fn record(&self, content: &Hash256) -> Option<CacheHit<Lowerings>> {
+         let store = self.store.as_ref()?;
+-        if let Some(hit) = lock(&self.hot_records).get(content) {
+-            return Some(CacheHit::Memory(hit));
++        let cached = lock(&self.hot_records).get_hit(content);
++        if let Some(hit) = cached {
++            self.note_hot_record(*content);
++            return Some(hit);
+         }
+         let file = Caches::record_file(content);
+         let found = store.get(&file, |bytes| read_record(bytes, content))?;
+         lock(&self.hot_records).insert(*content, found);
++        self.note_hot_record(*content);
+         Some(CacheHit::Store(found))
+     }
+ 
+     pub(crate) fn remember_record(&self, key: Hash256, lowerings: Lowerings) {
+         if self.store.is_some() {
+             lock(&self.hot_records).insert(key, lowerings);
++            self.note_hot_record(key);
++        }
++    }
++
++    fn note_hot_record(&self, key: Hash256) {
++        let mut manifest = lock(&self.hot_manifest);
++        if manifest.seen.len() < HOT_MANIFEST_CAP && manifest.seen_set.insert(key) {
++            manifest.seen.push(key);
++        }
++    }
++
++    /// Reads the previous run's hot render-record manifest into the background preload queue.
++    pub(crate) fn prepare_preload(&self) {
++        let (Some(dir), Some(store)) = (&self.dir, &self.store) else {
++            return;
++        };
++        let path = dir.join(HOT_MANIFEST_FILE);
++        let Some(bytes) = read_whole(&path, None).ok().flatten() else {
++            return;
++        };
++        let Some(entries) = decode_hot_manifest(&bytes) else {
++            if store.writable() {
++                let _ = fs::remove_file(&path);
++            }
++            return;
++        };
++        if entries.is_empty() {
++            return;
++        }
++        let mut preload = lock(&self.preload);
++        preload.records.extend(entries);
++        self.preload_pending.store(true, Relaxed);
++    }
++
++    /// Whether background preloading has remaining items.
++    pub(crate) fn has_preload(&self) -> bool {
++        self.preload_pending.load(Relaxed)
++    }
++
++    /// Pre-decodes at most one hot render record or referenced translation into the in-memory
++    /// caches on the reaper thread (off guest/compile threads).
++    pub(crate) fn preload_one(&self, translator: &metal2vulkan::device::Device) {
++        self.preload_one_with(|bytes, key| {
++            CompiledFunction::from_bytes_for_key(bytes, key, translator).ok()
++        });
++    }
++
++    fn preload_one_with(
++        &self,
++        decode_translation: impl FnOnce(&[u8], &FunctionCompileKey) -> Option<CompiledFunction>,
++    ) {
++        let Some(store) = &self.store else {
++            self.preload_pending.store(false, Relaxed);
++            return;
++        };
++        enum Work {
++            Record(Hash256),
++            Translation(Hash256),
++            Done,
++        }
++        let work = {
++            let mut preload = lock(&self.preload);
++            if let Some(content) = preload.records.pop_front() {
++                Work::Record(content)
++            } else if let Some(key) = preload.translations.pop_front() {
++                Work::Translation(key)
++            } else {
++                self.preload_pending.store(false, Relaxed);
++                Work::Done
++            }
++        };
++        match work {
++            Work::Done => {}
++            Work::Record(content) => {
++                let cached = lock(&self.hot_records).peek(&content);
++                let lowerings = match cached {
++                    Some(hit) => Some(hit),
++                    None => {
++                        let file = Caches::record_file(&content);
++                        let decoded = store
++                            .read_young(&file)
++                            .and_then(|bytes| read_record(&bytes, &content));
++                        if let Some(lowerings) = decoded {
++                            lock(&self.hot_records).insert_preloaded(content, lowerings);
++                        }
++                        decoded
++                    }
++                };
++                if let Some(lowerings) = lowerings {
++                    let mut preload = lock(&self.preload);
++                    for key in [lowerings.vertex, lowerings.fragment, lowerings.bare]
++                        .into_iter()
++                        .flatten()
++                    {
++                        if preload.queued_translations.len() >= HOT_TRANSLATIONS_CAP {
++                            break;
++                        }
++                        if preload.queued_translations.insert(key) {
++                            preload.translations.push_back(key);
++                        }
++                    }
++                }
++            }
++            Work::Translation(key) => {
++                if lock(&self.hot_translations).peek(&key).is_some() {
++                    return;
++                }
++                let file = Caches::translation_file(&key);
++                let Some(bytes) = store.read_young(&file) else {
++                    return;
++                };
++                if bytes == OBSERVES || REFUSALS.iter().any(|&(_, m)| m == bytes.as_slice()) {
++                    return;
++                }
++                let compile_key = FunctionCompileKey::new(key);
++                if let Some(compiled) = decode_translation(&bytes, &compile_key) {
++                    lock(&self.hot_translations).insert_preloaded(key, compiled);
++                }
++            }
++        }
++    }
++
++    /// Persists the hot render-record manifest if new records were observed since the last flush.
++    fn flush_hot_manifest(&self) {
++        let (Some(dir), Some(store)) = (&self.dir, &self.store) else {
++            return;
++        };
++        if !store.writable() {
++            return;
++        }
++        let snapshot = {
++            let manifest = lock(&self.hot_manifest);
++            if manifest.seen.len() <= manifest.flushed {
++                return;
++            }
++            manifest.seen.clone()
++        };
++        let bytes = encode_hot_manifest(&snapshot);
++        if write_whole(&dir.join(HOT_MANIFEST_FILE), &[&bytes]).is_ok() {
++            let mut manifest = lock(&self.hot_manifest);
++            manifest.flushed = manifest.flushed.max(snapshot.len());
+         }
+     }
+ 
+@@ -1673,11 +1942,11 @@ impl Caches {
+         lock(&self.hot_records).remove(content);
+     }
+ 
+-    pub(crate) fn hot_translation(&self, key: &Hash256) -> Option<CompiledFunction> {
++    pub(crate) fn hot_translation(&self, key: &Hash256) -> Option<CacheHit<CompiledFunction>> {
+         if self.store.is_none() {
+             return None;
+         }
+-        lock(&self.hot_translations).get(key)
++        lock(&self.hot_translations).get_hit(key)
+     }
+ 
+     pub(crate) fn remember_translation(&self, key: Hash256, compiled: CompiledFunction) {
+@@ -1919,6 +2188,7 @@ impl Caches {
+         }
+         // SAFETY: the caller's contract.
+         unsafe { self.reap(device) };
++        self.flush_hot_manifest();
+         // Counted once the look's effects are in place, so a test that waits for it sees them.
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+         self.looks
+@@ -2059,6 +2329,9 @@ impl Caches {
+         counters: &Counters,
+         until: Option<Instant>,
+     ) {
++        if until.is_none_or(|until| Instant::now() < until) {
++            self.flush_hot_manifest();
++        }
+         let Some(path) = self.blob_to_write() else {
+             return;
+         };
+@@ -2164,76 +2437,174 @@ fn one_idle_checkpoint_keeps_subthreshold_growth() {
+     assert!(c.should_write(1250, 1000, false));
+ }
+ 
+-#[test]
+-fn hot_cache_bounds_entries_and_evicts_removed() {
+-    let mut cache = HotCache::new(2);
+-    cache.insert(1u32, 10u32);
+-    cache.insert(2u32, 20u32);
+-    assert_eq!(cache.get(&1), Some(10));
+-    assert_eq!(cache.get(&2), Some(20));
+-
+-    // Updating an existing key keeps capacity and does not duplicate order entries.
+-    cache.insert(1u32, 11u32);
+-    assert_eq!(cache.get(&1), Some(11));
+-    assert_eq!(cache.order.len(), 2);
+-
+-    // Inserting past capacity evicts the oldest entry.
+-    cache.insert(3u32, 30u32);
+-    assert_eq!(cache.get(&1), None);
+-    assert_eq!(cache.get(&2), Some(20));
+-    assert_eq!(cache.get(&3), Some(30));
+-
+-    // Removing a key cleans both map and FIFO queue.
+-    cache.remove(&2);
+-    assert_eq!(cache.get(&2), None);
+-    assert_eq!(cache.order.len(), 1);
+-    cache.insert(4u32, 40u32);
+-    assert_eq!(cache.get(&3), Some(30));
+-    assert_eq!(cache.get(&4), Some(40));
+-}
++#[cfg(test)]
++mod hot_cache_tests {
++    use super::*;
++
++    #[test]
++    fn hot_cache_bounds_entries_and_evicts_removed() {
++        let mut cache = HotCache::new(2);
++        cache.insert(1u32, 10u32);
++        cache.insert(2u32, 20u32);
++        assert_eq!(cache.peek(&1), Some(10));
++        assert_eq!(cache.peek(&2), Some(20));
++
++        // Updating an existing key keeps capacity and does not duplicate order entries.
++        cache.insert(1u32, 11u32);
++        assert_eq!(cache.peek(&1), Some(11));
++        assert_eq!(cache.order.len(), 2);
++
++        // Inserting past capacity evicts the oldest entry.
++        cache.insert(3u32, 30u32);
++        assert_eq!(cache.peek(&1), None);
++        assert_eq!(cache.peek(&2), Some(20));
++        assert_eq!(cache.peek(&3), Some(30));
++
++        // Removing a key cleans both map and FIFO queue.
++        cache.remove(&2);
++        assert_eq!(cache.peek(&2), None);
++        assert_eq!(cache.order.len(), 1);
++        cache.insert(4u32, 40u32);
++        assert_eq!(cache.peek(&3), Some(30));
++        assert_eq!(cache.peek(&4), Some(40));
++
++        // Background preload marks its first foreground hit as Store and subsequent hits as Memory,
++        // without overwriting an already-cached foreground entry.
++        cache.insert_preloaded(4u32, 44u32);
++        assert_eq!(cache.get_hit(&4), Some(CacheHit::Memory(40)));
++        cache.insert_preloaded(5u32, 50u32);
++        assert_eq!(cache.get_hit(&5), Some(CacheHit::Store(50)));
++        assert_eq!(cache.get_hit(&5), Some(CacheHit::Memory(50)));
++    }
++
++    #[test]
++    fn hot_record_memory_hit_is_distinguished_from_store_hit() {
++        let dir = std::env::temp_dir().join(format!(
++            "m2v-hot-record-hit-{}-{}",
++            std::process::id(),
++            host_time()
++        ));
++        let _ = fs::remove_dir_all(&dir);
++        let counters = Counters::new();
++        let caches = Caches::new(Some(&dir), DEFAULT_CAP, &counters);
++        let content = [0x5au8; 32];
++        let lowerings = Lowerings {
++            vertex: Some([0x11u8; 32]),
++            fragment: Some([0x22u8; 32]),
++            bare: None,
++        };
+ 
+-#[test]
+-fn hot_record_memory_hit_is_distinguished_from_store_hit() {
+-    let dir = std::env::temp_dir().join(format!(
+-        "m2v-hot-record-hit-{}-{}",
+-        std::process::id(),
+-        host_time()
+-    ));
+-    let _ = fs::remove_dir_all(&dir);
+-    let counters = Counters::new();
+-    let caches = Caches::new(Some(&dir), DEFAULT_CAP, &counters);
+-    let content = [0x5au8; 32];
+-    let lowerings = Lowerings {
+-        vertex: Some([0x11u8; 32]),
+-        fragment: Some([0x22u8; 32]),
+-        bare: None,
+-    };
++        // Remembered in memory before any reaper disk write: hit reports CacheHit::Memory
++        // so directory-read counters are not inflated.
++        caches.remember_record(content, lowerings);
++        let mem_hit = caches
++            .record(&content)
++            .expect("in-memory record hit");
++        assert!(!mem_hit.from_store());
++        assert_eq!(mem_hit.into_inner(), lowerings);
++
++        // After eviction and a real store write, lookup falls back to disk and reports Store.
++        caches.evict_record(&content);
++        assert!(caches.store.as_ref().expect("store").put(
++            &Caches::record_file(&content),
++            &record_bytes(&content, &lowerings),
++        ));
++        let store_hit = caches.record(&content).expect("store record hit");
++        assert!(store_hit.from_store());
++        assert_eq!(store_hit.into_inner(), lowerings);
++
++        // Subsequent lookup hits the populated in-memory front-end again.
++        let second_hit = caches
++            .record(&content)
++            .expect("second lookup hits memory");
++        assert!(!second_hit.from_store());
++
++        caches.join_removal();
++        let _ = fs::remove_dir_all(&dir);
++    }
++
++    #[test]
++    fn hot_manifest_round_trips_and_rejects_corruption_and_version_mismatch() {
++        let entries = [[0x11u8; 32], [0x22u8; 32]];
++        let encoded = encode_hot_manifest(&entries);
++        assert_eq!(decode_hot_manifest(&encoded), Some(entries.to_vec()));
++
++        // Flipped byte fails checksum.
++        let mut bad_crc = encoded.clone();
++        bad_crc[25] ^= 0xff;
++        assert_eq!(decode_hot_manifest(&bad_crc), None);
++
++        // Non-zero extended flag rejected even with recomputed checksum.
++        let mut bad_ext = encoded.clone();
++        bad_ext[20 + 32] = 1;
++        let body_len = bad_ext.len() - 8;
++        let sum = checksum(&bad_ext[..body_len]).to_le_bytes();
++        bad_ext[body_len..].copy_from_slice(&sum);
++        assert_eq!(decode_hot_manifest(&bad_ext), None);
++
++        // Semantics version mismatch rejected even with recomputed checksum.
++        let mut bad_ver = encoded.clone();
++        let wrong = SEMANTICS_VERSION.wrapping_add(1).to_le_bytes();
++        bad_ver[8..12].copy_from_slice(&wrong);
++        let body_len = bad_ver.len() - 8;
++        let sum = checksum(&bad_ver[..body_len]).to_le_bytes();
++        bad_ver[body_len..].copy_from_slice(&sum);
++        assert_eq!(decode_hot_manifest(&bad_ver), None);
++    }
++
++    #[test]
++    fn preload_populates_hot_record_and_counts_first_foreground_hit_once() {
++        let dir = std::env::temp_dir().join(format!(
++            "m2v-preload-record-{}-{}",
++            std::process::id(),
++            host_time()
++        ));
++        let _ = fs::remove_dir_all(&dir);
++
++        let content = [0x42u8; 32];
++        let lowerings = Lowerings {
++            vertex: Some([0x11u8; 32]),
++            fragment: Some([0x22u8; 32]),
++            bare: None,
++        };
+ 
+-    // Remembered in memory before any reaper disk write: hit reports CacheHit::Memory
+-    // so directory-read counters are not inflated.
+-    caches.remember_record(content, lowerings);
+-    let mem_hit = caches
+-        .record(&content)
+-        .expect("in-memory record hit");
+-    assert!(!mem_hit.from_store());
+-    assert_eq!(mem_hit.into_inner(), lowerings);
+-
+-    // After eviction and a real store write, lookup falls back to disk and reports Store.
+-    caches.evict_record(&content);
+-    assert!(caches.store.as_ref().expect("store").put(
+-        &Caches::record_file(&content),
+-        &record_bytes(&content, &lowerings),
+-    ));
+-    let store_hit = caches.record(&content).expect("store record hit");
+-    assert!(store_hit.from_store());
+-    assert_eq!(store_hit.into_inner(), lowerings);
+-
+-    // Subsequent lookup hits the populated in-memory front-end again.
+-    let second_hit = caches
+-        .record(&content)
+-        .expect("second lookup hits memory");
+-    assert!(!second_hit.from_store());
+-
+-    caches.join_removal();
+-    let _ = fs::remove_dir_all(&dir);
++        // Boot 1: persist record into store and flush manifest.
++        let counters1 = Counters::new();
++        let caches1 = Caches::new(Some(&dir), DEFAULT_CAP, &counters1);
++        assert!(caches1.store.as_ref().expect("store").put(
++            &Caches::record_file(&content),
++            &record_bytes(&content, &lowerings),
++        ));
++        let first = caches1.record(&content).expect("boot 1 disk hit");
++        assert!(first.from_store());
++        caches1.flush_hot_manifest();
++        caches1.join_removal();
++
++        // Boot 2: fresh Caches loads manifest and preloads into hot_records without deadlock.
++        let counters2 = Counters::new();
++        let caches2 = Caches::new(Some(&dir), DEFAULT_CAP, &counters2);
++        caches2.prepare_preload();
++        assert!(caches2.has_preload());
++        caches2.preload_one_with(|_, _| None);
++        while caches2.has_preload() {
++            caches2.preload_one_with(|_, _| None);
++        }
++
++        // First foreground lookup hits memory (no disk open) while still reporting Store once so
++        // directory-read metrics remain accurate across preloaded and unpreloaded runs.
++        let store2 = caches2.store.as_ref().expect("store");
++        let opens_before = store2.file_opens.load(Relaxed);
++        let first_hit = caches2.record(&content).expect("preloaded hit");
++        assert!(first_hit.from_store());
++        assert_eq!(first_hit.into_inner(), lowerings);
++        assert_eq!(store2.file_opens.load(Relaxed), opens_before);
++
++        // Subsequent foreground lookup reports Memory (not double-counted).
++        let second_hit = caches2.record(&content).expect("second hit");
++        assert!(!second_hit.from_store());
++        assert_eq!(store2.file_opens.load(Relaxed), opens_before);
++
++        caches2.join_removal();
++        let _ = fs::remove_dir_all(&dir);
++    }
+ }
+diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
+index d00317af5eebf515a0b62e80735c88db451bb3fd..2d2903271f0b9731b05a46526450a56364e64a02 100644
+--- a/crates/metal2vulkan-runtime/src/pipeline.rs
++++ b/crates/metal2vulkan-runtime/src/pipeline.rs
+@@ -1778,7 +1778,7 @@ fn made(
+ /// its bytes decode for that key; not counted.
+ pub(crate) fn loaded(core: &Core, key: &Hash256) -> Option<cache::CacheHit<CompiledFunction>> {
+     if let Some(hit) = core.caches.hot_translation(key) {
+-        return Some(cache::CacheHit::Memory(hit));
++        return Some(hit);
+     }
+     let translator = &core.translator;
+     let compile_key = FunctionCompileKey::new(*key);
+diff --git a/crates/metal2vulkan-runtime/src/reaper.rs b/crates/metal2vulkan-runtime/src/reaper.rs
+index 6e187673a50c73c319645e84a8ad28519cfe7fd5..92d3fcd7af709f2d02dbbcf5fa7740355cb22ca1 100644
+--- a/crates/metal2vulkan-runtime/src/reaper.rs
++++ b/crates/metal2vulkan-runtime/src/reaper.rs
+@@ -414,6 +414,8 @@ enum Next {
+     Look,
+     /// Write a lowering, refusal or record to the store.
+     Write(String, Vec<u8>),
++    /// Pre-decode one hot cached render record or translation into memory when idle.
++    Preload,
+     /// End: the reaper was told to, and its queue is empty; the pipeline cache's blob is written
+     /// last, by the stop's deadline.
+     End(Option<Instant>),
+@@ -423,6 +425,7 @@ enum Next {
+ pub(crate) fn run(core: Arc<Core>) {
+     // SAFETY: the caches are the core's device's.
+     unsafe { core.caches.seed(&core.device, &core.counters) };
++    core.caches.prepare_preload();
+     let reaper = &core.reaper;
+     loop {
+         let next = {
+@@ -442,11 +445,21 @@ pub(crate) fn run(core: Arc<Core>) {
+                 // lock, which this thread holds until it waits.
+                 state = match core.caches.look_in(host_time()) {
+                     Some(due) if due.is_zero() => break Next::Look,
+-                    Some(due) => match reaper.changed.wait_timeout(state, due) {
+-                        Ok((state, _)) => state,
+-                        Err(poisoned) => poisoned.into_inner().0,
+-                    },
+-                    None => (reaper.changed.wait(state)).unwrap_or_else(PoisonError::into_inner),
++                    Some(due) => {
++                        if core.caches.creating() == 0 && core.caches.has_preload() {
++                            break Next::Preload;
++                        }
++                        match reaper.changed.wait_timeout(state, due) {
++                            Ok((state, _)) => state,
++                            Err(poisoned) => poisoned.into_inner().0,
++                        }
++                    }
++                    None => {
++                        if core.caches.creating() == 0 && core.caches.has_preload() {
++                            break Next::Preload;
++                        }
++                        (reaper.changed.wait(state)).unwrap_or_else(PoisonError::into_inner)
++                    }
+                 };
+             }
+         };
+@@ -467,6 +480,7 @@ pub(crate) fn run(core: Arc<Core>) {
+             // SAFETY: the caches are the core's device's.
+             Next::Look => unsafe { core.caches.look(&core.device, &core.counters) },
+             Next::Write(file, bytes) => core.caches.write_kept(&file, &bytes, &core.counters),
++            Next::Preload => core.caches.preload_one(&core.translator),
+             Next::End(until) => {
+                 // SAFETY: the caches are the core's device's.
+                 unsafe { core.caches.last_write(&core.device, &core.counters, until) };

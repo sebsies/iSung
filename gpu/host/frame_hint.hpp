@@ -252,6 +252,13 @@ class FrameHint {
                                          gpu_ns > effective_target * 2, "idroid-spike");
             last_spike_at_ = now;
           }
+          if (launch_floor_until_ > 0) {
+            if (now >= launch_floor_until_) {
+              launch_floor_until_ = 0;
+            } else {
+              reported_ns = std::max(reported_ns, effective_target * 2);
+            }
+          }
           last_report_at_ = now;
           last_actual_ns_ = actual_ns;
           report_work_locked(now, reported_ns, gpu_ns);
@@ -263,11 +270,30 @@ class FrameHint {
     for (const std::string& line : logs) say_("%s", line.c_str());
   }
 
+  // Requests immediate ADPF CPU/GPU headroom when a foreground iOS app starts cold,
+  // before the next compositor frame or during a static splash screen.
+  void notify_launch() {
+    std::lock_guard<std::mutex> hold(lock_);
+    if (unsupported_ || threads_at_ < 0 || !session_) return;
+    const int64_t now = seams_.now();
+    if (last_launch_boost_at_ >= 0 && now >= last_launch_boost_at_ &&
+        now - last_launch_boost_at_ < kLaunchBoostCooldownNs)
+      return;
+    last_launch_boost_at_ = now;
+    launch_floor_until_ = now + kLaunchFloorNs;
+    const int64_t boost_target = target_ns_ ? target_ns_ : kSecondNs / 60;
+    if (seams_.notify_workload_increase)
+      seams_.notify_workload_increase(session_, true, true, "idroid-launch");
+    report_work_locked(now, boost_target * 2, 0);
+  }
+
  private:
   static constexpr int64_t kSecondNs = 1000000000;
   static constexpr int64_t kThreadRefreshNs = 2 * kSecondNs;
   static constexpr int64_t kIdleGapNs = 250000000;
   static constexpr int64_t kSpikeCooldownNs = 500000000;
+  static constexpr int64_t kLaunchBoostCooldownNs = 100000000;
+  static constexpr int64_t kLaunchFloorNs = 100000000;
   static constexpr size_t kTimes = 256;  // the frames of a second the summary's median is of
   // The most ids a session is ever handed (see the header): a vendor field of 128 bytes.
   static constexpr size_t kMaxSessionThreads = 32;
@@ -690,6 +716,8 @@ class FrameHint {
   int64_t threads_at_ = -1;     // when they were last read
   int64_t last_report_at_ = -1;
   int64_t last_spike_at_ = -1;
+  int64_t last_launch_boost_at_ = -1;
+  int64_t launch_floor_until_ = 0;
   int64_t last_actual_ns_ = -1;
   int64_t target_ns_ = 0;
   int64_t since_ = 0;

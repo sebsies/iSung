@@ -4,10 +4,17 @@
 //   scripts/test-host.sh
 #include <cstdio>
 #include <initializer_list>
+#include <thread>
 
 #include "../../kernel/cpu_topo.h"
+#include "../../kernel/launch_boost.h"
+
+namespace idroid {
+void logf(const char*, ...) {}
+}  // namespace idroid
 
 namespace cpu_topo = idroid::cpu_topo;
+namespace launch_boost = idroid::launch_boost;
 
 static int failures;
 
@@ -205,6 +212,305 @@ int main() {
               cpu_topo::qos_max_parallelism(het, 0, 0x1) == -1 &&
               cpu_topo::qos_max_parallelism(het, 7, 0x1) == -1,
           "invalid flags or qos return -1");
+  }
+
+  // 10. Cold-launch main-thread fast-core placement (launch_boost.h)
+  {
+    check(launch_boost::should_boost("/Applications/Preferences.app/Preferences", true),
+          "launch_boost accepts system UI app");
+    check(launch_boost::should_boost("/var/containers/Bundle/Application/1234/Demo.app/Demo", true),
+          "launch_boost accepts user-installed app");
+    check(!launch_boost::should_boost("/Applications/Preferences.app/Preferences", false),
+          "launch_boost rejects non-app process type");
+    check(!launch_boost::should_boost("/System/Library/CoreServices/SpringBoard.app/SpringBoard", true),
+          "launch_boost excludes SpringBoard / CoreServices");
+    check(!launch_boost::should_boost("/Applications/PosterBoard.app/PosterBoard", true) &&
+              !launch_boost::should_boost("/Applications/Spotlight.app/Spotlight", true) &&
+              !launch_boost::should_boost("/Applications/InputUI.app/InputUI", true) &&
+              !launch_boost::should_boost(
+                  "/Applications/WidgetRenderer_Default.app/WidgetRenderer_Default", true) &&
+              !launch_boost::should_boost("/Applications/MomentsUIService.app/MomentsUIService", true) &&
+              !launch_boost::should_boost("/Applications/AAUIViewService.app/AAUIViewService", true) &&
+              !launch_boost::should_boost(
+                  "/Applications/SystemVoiceAssistant.app/SystemVoiceAssistant", true) &&
+              !launch_boost::should_boost(
+                  "/System/Library/PrivateFrameworks/Foo.framework/Helper.app/Helper", true),
+          "launch_boost excludes persistent shells, widget renderers, and background UI services");
+    check(!launch_boost::should_boost(
+              "/System/Library/ExtensionKit/Extensions/Widget.appex/Widget", true) &&
+              !launch_boost::should_boost(
+                  "/Applications/Maps.app/PlugIns/GeneralMapsWidget.appex/GeneralMapsWidget", true),
+          "launch_boost excludes .appex extensions");
+    check(!launch_boost::should_boost(nullptr, true) && !launch_boost::should_boost("", true),
+          "launch_boost rejects null or empty paths");
+
+    struct FakeAff {
+      int64_t now = 1000000000LL;
+      cpu_set_t mask{};
+      cpu_set_t online{};
+      cpu_set_t fallback{};
+      bool online_ok = true;
+      bool fail_next_set = false;
+      int set_calls = 0;
+      void (*on_set)(FakeAff&) = nullptr;
+      void (*on_after_set)(FakeAff&) = nullptr;
+
+      cpu_set_t effective() const {
+        cpu_set_t eff{};
+        CPU_AND(&eff, &mask, &online);
+        return eff;
+      }
+
+      void set_online(const cpu_set_t& next_online) {
+        online = next_online;
+        cpu_set_t eff = effective();
+        if (CPU_COUNT(&eff) == 0) mask = fallback;
+      }
+    };
+    static FakeAff fake;
+    auto set_mask = [](std::initializer_list<int> cpus) {
+      cpu_set_t s{};
+      CPU_ZERO(&s);
+      for (int c : cpus) CPU_SET(c, &s);
+      return s;
+    };
+    fake.fallback = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    fake.online = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    const launch_boost::Seams saved_seams = launch_boost::seams();
+    launch_boost::seams().now_ns = []() { return fake.now; };
+    launch_boost::seams().getaffinity = [](pid_t, size_t, cpu_set_t* m) {
+      *m = fake.effective();
+      return 0;
+    };
+    launch_boost::seams().setaffinity = [](pid_t, size_t, const cpu_set_t* m) {
+      if (fake.on_set) {
+        auto hook = fake.on_set;
+        fake.on_set = nullptr;
+        hook(fake);
+      }
+      if (fake.fail_next_set) {
+        fake.fail_next_set = false;
+        errno = EPERM;
+        return -1;
+      }
+      cpu_set_t eff{};
+      CPU_AND(&eff, m, &fake.online);
+      if (CPU_COUNT(&eff) == 0) {
+        errno = EINVAL;
+        return -1;
+      }
+      fake.mask = *m;
+      ++fake.set_calls;
+      if (fake.on_after_set) {
+        auto hook = fake.on_after_set;
+        fake.on_after_set = nullptr;
+        hook(fake);
+      }
+      return 0;
+    };
+    launch_boost::seams().read_online = [](cpu_set_t* m) {
+      if (!fake.online_ok) return false;
+      *m = fake.online;
+      return true;
+    };
+
+    const cpu_topo::Policy sm8850_p[] = {
+        make_policy(3628800, "0-5"),
+        make_policy(4608000, "6-7"),
+    };
+    const cpu_topo::Info sm8850 = cpu_topo::classify(8, sm8850_p, 2);
+    const cpu_topo::Info hom = cpu_topo::classify(8, nullptr, 0);
+
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    fake.set_calls = 0;
+    check(!launch_boost::begin_with(hom) && !launch_boost::active() && fake.set_calls == 0,
+          "launch_boost no-op on homogeneous topology");
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5});
+    check(!launch_boost::begin_with(sm8850) && !launch_boost::active() && fake.set_calls == 0,
+          "launch_boost respects --e-cores restriction");
+    fake.mask = set_mask({6, 7});
+    check(!launch_boost::begin_with(sm8850) && !launch_boost::active() && fake.set_calls == 0,
+          "launch_boost respects --p-cores restriction");
+
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    fake.now = 1000000000LL;
+    check(launch_boost::begin_with(sm8850) && launch_boost::active() &&
+              has_exact_cpus(fake.mask, {6, 7}),
+          "launch_boost pins launching main thread to fast P-cores");
+
+    {
+      launch_boost::CloneGuard guard;
+      check(has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 5, 6, 7}),
+            "CloneGuard restores full affinity while cloning thread or process");
+    }
+    check(launch_boost::active() && has_exact_cpus(fake.mask, {6, 7}),
+          "CloneGuard re-applies fast-core placement on parent before deadline");
+
+    fake.now += launch_boost::kLimitNs - 1;
+    launch_boost::tick();
+    check(launch_boost::active() && has_exact_cpus(fake.mask, {6, 7}),
+          "launch_boost stays active until deadline");
+    fake.now += 1;
+    launch_boost::tick();
+    check(!launch_boost::active() && has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 5, 6, 7}),
+          "launch_boost restores original affinity on deadline expiry");
+
+    fake.now = 5000000000LL;
+    check(launch_boost::begin_with(sm8850) && has_exact_cpus(fake.mask, {6, 7}),
+          "launch_boost re-arms cleanly");
+    {
+      launch_boost::CloneGuard guard;
+      fake.now += launch_boost::kLimitNs;
+    }
+    check(!launch_boost::active() && has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 5, 6, 7}),
+          "CloneGuard does not re-apply placement after deadline passed");
+
+    fake.now = 9000000000LL;
+    check(launch_boost::begin_with(sm8850) && has_exact_cpus(fake.mask, {6, 7}),
+          "launch_boost active before fork");
+    {
+      launch_boost::CloneGuard guard;
+      guard.after_fork(true);
+    }
+    check(!launch_boost::active() && has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 5, 6, 7}),
+          "fork child clears launch_boost state and keeps full affinity");
+
+    fake.now = 12000000000LL;
+    check(launch_boost::begin_with(sm8850) && has_exact_cpus(fake.mask, {6, 7}),
+          "launch_boost active before external cpuset change");
+    fake.mask = set_mask({0, 1, 2, 3});
+    const int sets_before = fake.set_calls;
+    launch_boost::end();
+    check(!launch_boost::active() && fake.set_calls == sets_before &&
+              has_exact_cpus(fake.mask, {0, 1, 2, 3}),
+          "launch_boost::end preserves intervening external affinity change");
+
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    check(launch_boost::begin_with(sm8850), "launch_boost re-armed for CloneGuard external test");
+    fake.mask = set_mask({0, 1, 2, 3});
+    const int sets_before_clone = fake.set_calls;
+    {
+      launch_boost::CloneGuard guard;
+    }
+    check(!launch_boost::active() && fake.set_calls == sets_before_clone &&
+              has_exact_cpus(fake.mask, {0, 1, 2, 3}),
+          "CloneGuard preserves intervening external affinity change and ends cleanly");
+
+    // Hotplug modeling (getaffinity = mask & online):
+    const cpu_topo::Policy p44[] = {
+        make_policy(1800000, "0-3"),
+        make_policy(3000000, "4-7"),
+    };
+    const cpu_topo::Info het44 = cpu_topo::classify(8, p44, 2);
+
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    fake.set_online(set_mask({0, 1, 2, 3, 4, 5, 6}));
+    const int sets_before_offline = fake.set_calls;
+    check(!launch_boost::begin_with(sm8850) && !launch_boost::active() &&
+              fake.set_calls == sets_before_offline,
+          "launch_boost skips pinning when only 1 P-core is online before begin_with");
+    check(launch_boost::begin_with(het44) && launch_boost::active() &&
+              has_exact_cpus(fake.effective(), {4, 5, 6}),
+          "launch_boost pins to 3 online P-cores on 4P+4E when cpu7 is already offline");
+    launch_boost::end();
+    check(!launch_boost::active() && has_exact_cpus(fake.effective(), {0, 1, 2, 3, 4, 5, 6}),
+          "launch_boost restores original effective mask on 4P+4E");
+
+    fake.online = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    fake.on_set = [](FakeAff& f) {
+      cpu_set_t s{};
+      CPU_ZERO(&s);
+      for (int c = 0; c <= 6; ++c) CPU_SET(c, &s);
+      f.set_online(s);
+    };
+    check(!launch_boost::begin_with(sm8850) && !launch_boost::active() &&
+              has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 5, 6, 7}) &&
+              has_exact_cpus(fake.effective(), {0, 1, 2, 3, 4, 5, 6}),
+          "begin_with aborts and restores saved mask when P-core offlines during setaffinity");
+
+    fake.online = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    fake.on_set = [](FakeAff& f) {
+      cpu_set_t s{};
+      CPU_ZERO(&s);
+      for (int c = 0; c <= 6; ++c) CPU_SET(c, &s);
+      f.set_online(s);
+    };
+    check(launch_boost::begin_with(het44) && launch_boost::active() &&
+              has_exact_cpus(fake.mask, {4, 5, 6}) && has_exact_cpus(fake.effective(), {4, 5, 6}),
+          "begin_with tightens to remaining >= 2 online P-cores on 4P+4E hotplug race");
+    fake.set_online(set_mask({0, 1, 2, 3, 4, 5, 6, 7}));
+    launch_boost::end();
+    check(!launch_boost::active() && has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 5, 6, 7}),
+          "end restores full saved mask after tightened 4P+4E boost and cpu7 returning online");
+
+    fake.online = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    check(launch_boost::begin_with(sm8850) && has_exact_cpus(fake.effective(), {6, 7}),
+          "launch_boost armed on 2P+6E before mid-launch hotplug");
+    fake.set_online(set_mask({0, 1, 2, 3, 4, 5, 6}));
+    launch_boost::end();
+    check(!launch_boost::active() && has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 5, 6, 7}) &&
+              has_exact_cpus(fake.effective(), {0, 1, 2, 3, 4, 5, 6}),
+          "launch_boost::end restores full saved mask when cpu7 offlined mid-launch");
+
+    fake.set_online(set_mask({0, 1, 2, 3, 4, 5, 6, 7}));
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    check(launch_boost::begin_with(sm8850), "launch_boost armed before CloneGuard hotplug");
+    fake.set_online(set_mask({0, 1, 2, 3, 4, 5, 6}));
+    {
+      launch_boost::CloneGuard guard;
+      check(has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 5, 6, 7}),
+            "CloneGuard restores saved mask for child after mid-launch hotplug");
+    }
+    check(!launch_boost::active() && has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 5, 6, 7}),
+          "CloneGuard abandons boost instead of re-pinning to a single online P-core");
+
+    fake.set_online(set_mask({0, 1, 2, 3, 4, 5, 6, 7}));
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    check(launch_boost::begin_with(sm8850), "launch_boost armed before external subset test");
+    fake.mask = set_mask({6});
+    const int sets_ext_sub_end = fake.set_calls;
+    launch_boost::end();
+    check(!launch_boost::active() && fake.set_calls == sets_ext_sub_end &&
+              has_exact_cpus(fake.mask, {6}),
+          "end preserves external single-core affinity when cpu7 is still online");
+
+    fake.online_ok = false;
+    fake.set_online(set_mask({0, 1, 2, 3, 4, 5, 6, 7}));
+    fake.mask = set_mask({0, 1, 2, 3, 4, 5, 6, 7});
+    check(launch_boost::begin_with(sm8850) && has_exact_cpus(fake.effective(), {6, 7}),
+          "launch_boost works normally when /sys/devices/system/cpu/online is unreadable");
+    launch_boost::end();
+    check(!launch_boost::active() && has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 5, 6, 7}),
+          "launch_boost restores cleanly when sysfs online is unreadable");
+
+    fake.online_ok = true;
+    fake.set_online(set_mask({0, 1, 2, 3, 4, 5, 6, 7}));
+    launch_boost::seams() = saved_seams;
+
+    cpu_set_t orig{};
+    cpu_set_t live_fast{};
+    if (sched_getaffinity(0, sizeof orig, &orig) == 0 &&
+        launch_boost::choose_fast_cores(cpu_topo::info(), orig, &live_fast)) {
+      check(launch_boost::begin("/Applications/Preferences.app/Preferences", true),
+            "live launch_boost activates on heterogeneous host");
+      cpu_set_t cur{};
+      check(sched_getaffinity(0, sizeof cur, &cur) == 0 && CPU_EQUAL(&cur, &live_fast),
+            "live main thread affinity matches p_mask");
+      cpu_set_t child_mask{};
+      {
+        launch_boost::CloneGuard guard;
+        std::thread worker([&] { sched_getaffinity(0, sizeof child_mask, &child_mask); });
+        worker.join();
+      }
+      check(CPU_EQUAL(&child_mask, &orig), "live spawned worker thread inherits full original mask");
+      launch_boost::end();
+      check(!launch_boost::active() && sched_getaffinity(0, sizeof cur, &cur) == 0 &&
+                CPU_EQUAL(&cur, &orig),
+            "live launch_boost::end restores exact original affinity");
+    }
   }
 
   printf("cputopotest: %s\n", failures == 0 ? "PASS" : "FAIL");

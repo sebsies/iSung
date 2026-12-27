@@ -1013,6 +1013,14 @@ bool present_surface(uint32_t surface, bool* copied, uint64_t since_ns, uint64_t
   return shown;
 }
 
+void notify_launch() {
+  if (g_host.empty()) return;
+  const int fd = dial();
+  if (fd < 0) return;
+  plain_call(fd, gpulink::kLaunchBoost, {});
+  ::close(fd);
+}
+
 bool surface_ram(int* fd, uint64_t* size) {
   if (g_host.empty()) return false;
   std::lock_guard<std::mutex> hold(g_ram_lock);

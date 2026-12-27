@@ -6,24 +6,53 @@ Subject: [PATCH] Android: keep idle GPU memory allocations warm longer to
 
 Signed-off-by: sebs_ <171742716+sebsies@users.noreply.github.com>
 ---
- crates/metal2vulkan-runtime/src/memory.rs | 54 ++++++++++++++++++++---
- 1 file changed, 49 insertions(+), 5 deletions(-)
+ crates/metal2vulkan-runtime/src/counters.rs |   4 +-
+ crates/metal2vulkan-runtime/src/memory.rs   | 223 +++++++++++++++++---
+ 2 files changed, 198 insertions(+), 29 deletions(-)
 
+diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
+index 705b21d7afca783495083a96a1adca466523f4ad..22ee7632e5b6b62d96ea82b6f452a981e79e5cf9 100644
+--- a/crates/metal2vulkan-runtime/src/counters.rs
++++ b/crates/metal2vulkan-runtime/src/counters.rs
+@@ -2003,10 +2003,10 @@ impl Counters {
+     }
+ 
+     /// An allocation of the pool's Private class of `len` bytes made
+-    /// ([`Metrics::private_makes_by_len`]): the unit's ([`crate::memory::ALLOCATION_LEN`]) or
++    /// ([`Metrics::private_makes_by_len`]): the unit's ([`crate::memory::PRIVATE_ALLOCATION_LEN`]) or
+     /// shorter in the first bucket, a long one in the bucket of its length.
+     pub(crate) fn made_private(&self, len: u64) {
+-        let at = match len <= crate::memory::ALLOCATION_LEN {
++        let at = match len <= crate::memory::PRIVATE_ALLOCATION_LEN {
+             true => 0,
+             false => {
+                 1 + (MAKE_LENS_MIB.iter())
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index 0dcc0763f0b5f5883a7fb4fb913bb34a9571fcbb..2dd3233b383cbf2c424477119c92961befb59e7f 100644
+index 0dcc0763f0b5f5883a7fb4fb913bb34a9571fcbb..6c9bd08abd566af87c88cf4f0ea25aa51ff10313 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
-@@ -39,6 +39,9 @@ use std::time::{Duration, Instant};
- /// 4.1 ms at the median and up to 19 ms, and 256 MiB for 93 ms at the median and up to 242 ms. So
- /// allocations are short, and a take longer than one pays its own length
+@@ -41,6 +41,20 @@ use std::time::{Duration, Instant};
  /// once: the allocation it makes, a long allocation, serves later takes of that length.
-+#[cfg(target_os = "android")]
-+pub(crate) const ALLOCATION_LEN: u64 = 32 << 20;
-+#[cfg(not(target_os = "android"))]
  pub(crate) const ALLOCATION_LEN: u64 = 16 << 20;
  
++/// The unit allocation length for `MemoryClass::Private`: 64 MiB on Android so two full-screen
++/// 3x 64-bpp HDR render targets (~23.25 MiB each) plus a 32-bpp full-screen surface (~12 MiB), or
++/// an overscanned 3x blur target (~36.5 MiB) plus an HDR target, pack cleanly inside pre-allocated
++/// pool units instead of triggering synchronous `vkAllocateMemory` calls on foreground threads.
++#[cfg(target_os = "android")]
++pub(crate) const PRIVATE_ALLOCATION_LEN: u64 = 64 << 20;
++#[cfg(not(target_os = "android"))]
++pub(crate) const PRIVATE_ALLOCATION_LEN: u64 = ALLOCATION_LEN;
++
++/// Number of wholly free `MemoryClass::Private` unit allocations kept warm ahead of need on
++/// Android while `Private` holds at least one live block. An empty `Private` class keeps 1 reserve
++/// unit (0 once quiet).
++pub(crate) const PRIVATE_RESERVE_UNITS: usize = 2;
++
  /// A block's length, and its first byte's offset in its allocation, are multiples of this, or of
-@@ -66,6 +69,9 @@ const BASE_ALIGN: u64 = 2 << 20;
+ /// the device's `bufferImageGranularity` where that is larger: no block shares a page of that
+ /// granularity with another, so a block of buffers lies beside a block of optimal images.
+@@ -66,6 +80,9 @@ const BASE_ALIGN: u64 = 2 << 20;
  /// reserve ([`State::whole`]) is not freed while the device is in use. A driver may hold a
  /// submission made during a free for the rest of it:
  /// [`Metrics::submissions_during_frees`](crate::Metrics::submissions_during_frees) counts them.
@@ -33,7 +62,7 @@ index 0dcc0763f0b5f5883a7fb4fb913bb34a9571fcbb..2dd3233b383cbf2c424477119c92961b
  pub(crate) const IDLE_AGE_NANOS: u64 = 250_000_000;
  
  /// The idle events: what the device keeps idle is passed over, and due, once this many of the
-@@ -82,6 +88,9 @@ pub(crate) const IDLE_AGE_NANOS: u64 = 250_000_000;
+@@ -82,23 +99,28 @@ pub(crate) const IDLE_AGE_NANOS: u64 = 250_000_000;
  /// length about two frames after it gave the length back. Both bounds must pass, so every free of
  /// this rule is one that the idle age alone also makes: a device fast enough to run more than
  /// these events within the idle age frees nothing sooner than the idle age frees it.
@@ -43,17 +72,37 @@ index 0dcc0763f0b5f5883a7fb4fb913bb34a9571fcbb..2dd3233b383cbf2c424477119c92961b
  pub(crate) const IDLE_EVENTS: u64 = 1024;
  
  /// The quiet time, in nanoseconds of [`host_time`](crate::host_time): a second. Once the device
-@@ -99,6 +108,9 @@ pub(crate) const IDLE_EVENTS: u64 = 1024;
- /// one with no block held, make their memory on their own thread. A further staging region goes
- /// once no span of it has been live for this long, whether or not the device is in use
- /// ([`crate::submit::Work::idle_region`]).
+ /// has had no command buffer in flight and no event ([`IDLE_EVENTS`]) for this long, it is quiet:
+ /// the block-maker thread frees everything it keeps idle, the further staging regions and the
+ /// parameter ring's blocks past the first included, and makes nothing ahead of need until the
+-/// device's next event. A class that holds a block keeps its reserve, one unit of 16 MiB, and the
+-/// device keeps its first staging region, 16 MiB, while it holds a block of the pool: at most
+-/// 48 MiB a device kept through a quiet second, so the take that ends the quiet and the copy that
+-/// ends it make nothing on their threads. A class's reserve goes once the device is quiet and
+-/// the class holds no block, and the first region once the device holds none. So a program that
+-/// stops and gives its blocks back gives back what it held within a second of its last call; the
+-/// clock runs only while nothing is in flight, so no device's frame time starts it. The price:
+-/// the first take of a class that held no block, after a quiet second, and the first copy after
+-/// one with no block held, make their memory on their own thread. A further staging region goes
+-/// once no span of it has been live for this long, whether or not the device is in use
+-/// ([`crate::submit::Work::idle_region`]).
++/// device's next event. A class that holds a block keeps a single reserve unit (16 MiB for Shared,
++/// 64 MiB for Private on Android), and the device keeps its first staging region (16 MiB) while it
++/// holds a block of the pool, so the take and copy that end the quiet make nothing on their
++/// threads. A class's reserve goes once the device is quiet and the class holds no block, and the
++/// first region once the device holds none. So a program that stops and gives its blocks back
++/// gives back what it held once quiet; the clock runs only while nothing is in flight, so no
++/// device's frame time starts it. The price: the first take of a class that held no block, after a
++/// quiet interval, and the first copy after one with no block held, make their memory on their own
++/// thread. A further staging region goes once no span of it has been live for this long, whether or
++/// not the device is in use ([`crate::submit::Work::idle_region`]).
 +#[cfg(target_os = "android")]
-+pub(crate) const QUIET_NANOS: u64 = 8_000_000_000;
++pub(crate) const QUIET_NANOS: u64 = 10_000_000_000;
 +#[cfg(not(target_os = "android"))]
  pub(crate) const QUIET_NANOS: u64 = 1_000_000_000;
  
  /// The long bound: the bytes a class's idle long allocations, each made for a take longer than
-@@ -107,6 +119,9 @@ pub(crate) const QUIET_NANOS: u64 = 1_000_000_000;
+@@ -107,6 +129,9 @@ pub(crate) const QUIET_NANOS: u64 = 1_000_000_000;
  /// retired ([`Cause::OverBound`]), one a pass; the newest goes only as the rule frees any, so a
  /// program that takes one long length again each frame keeps it whatever its length. 256 MiB,
  /// sixteen units.
@@ -63,60 +112,305 @@ index 0dcc0763f0b5f5883a7fb4fb913bb34a9571fcbb..2dd3233b383cbf2c424477119c92961b
  pub(crate) const IDLE_LONG_BYTES: u64 = 256 << 20;
  
  /// How soon the block-maker thread reads again a sparse bind that an imported block given back
-@@ -2744,7 +2759,20 @@ impl State {
+@@ -314,7 +339,10 @@ impl MemoryClass {
+     /// allocation of this length, which later takes share, or of its own where it is longer, which
+     /// only later takes of that length share.
+     pub const fn block_len(self) -> u64 {
+-        ALLOCATION_LEN
++        match self {
++            MemoryClass::Private => PRIVATE_ALLOCATION_LEN,
++            MemoryClass::Shared => ALLOCATION_LEN,
++        }
+     }
+ 
+     /// The gauge of the bytes of the class's live allocations.
+@@ -904,7 +932,7 @@ impl Allocation {
+     /// where a long one, made for a take longer than the unit, serves only a take of its own
+     /// length.
+     fn unit(&self) -> bool {
+-        self.len <= ALLOCATION_LEN
++        self.len <= self.class.block_len()
+     }
+ 
+     /// Whether a take of `len` bytes may land in it: a unit allocation for any take, a long one
+@@ -1311,6 +1339,10 @@ struct State {
+     /// rule weighs and each idle preprocess region and ring block, whatever its age.
+     free_asked: u64,
+     free_answered: u64,
++    /// Active inline out-of-memory recovery attempts ([`allocate_retried`]): while non-zero, the
++    /// block-maker thread suppresses speculative unit replenishment so it does not consume memory
++    /// that [`free_idle_inline`] just reclaimed before the foreground retry runs.
++    inline_short: usize,
+     /// The internals asked of the block-maker thread and not yet taken up, by [`Internal::index`]:
+     /// the zero source and the ring's first block from the device's making, and each later ring
+     /// block a take asks for.
+@@ -1520,6 +1552,7 @@ impl Pool {
+                 free_next: 0,
+                 free_asked: 0,
+                 free_answered: 0,
++                inline_short: 0,
+                 // The device's fixed-size internals: the block-maker thread's first work.
+                 asked: [true; INTERNALS],
+                 making: None,
+@@ -2293,12 +2326,12 @@ impl Pool {
+                 class,
+                 memory: vk::DeviceMemory::from_raw(id.0),
+                 buffer: vk::Buffer::from_raw(id.0),
+-                address: id.0 * ALLOCATION_LEN,
+-                len: ALLOCATION_LEN,
++                address: id.0 * class.block_len(),
++                len: class.block_len(),
+                 mapping: None,
+                 device_local: true,
+                 spilled: false,
+-                free: Ranges::new(ALLOCATION_LEN),
++                free: Ranges::new(class.block_len()),
+                 live: 0,
+                 placed: 0,
+                 texture: false,
+@@ -2326,7 +2359,7 @@ impl Pool {
+         site: Site,
+     ) -> Result<Memory, Error> {
+         let started = crate::host_time();
+-        let length = len.max(ALLOCATION_LEN);
++        let length = len.max(class.block_len());
+         let mut allocation = make_allocation(core, class, length, Some(site))?;
+         let made = crate::host_time();
+         allocation.made = (started, made.saturating_sub(started));
+@@ -2467,7 +2500,7 @@ impl Pool {
+     /// give-back sorts no allocations.
+     fn age(&self, state: &State) {
+         for class in MemoryClass::ALL {
+-            let (weighed, reserve) = state.aging(class, false);
++            let (weighed, reserve) = state.aging(class, Pass::At(Stamp::default()));
+             let oldest = weighed.first().map_or(0, |&(since, _)| since.at);
+             let shared = class == MemoryClass::Shared;
+             (self.counters).idle_since(shared, oldest);
+@@ -2487,7 +2520,7 @@ impl Pool {
+         if let Some(retiring) = (allocations.iter()).find(|allocation| allocation.retiring) {
+             return Rule::Free(retiring.memory, Cause::Spilled);
+         }
+-        let Some(&(since, memory)) = state.aging(class, pass == Pass::Quiet).0.first() else {
++        let Some(&(since, memory)) = state.aging(class, pass).0.first() else {
+             return Rule::Keep;
+         };
+         match pass {
+@@ -2742,9 +2775,26 @@ impl State {
+     /// rule on the class's free bytes would wait until they ran low; in return a take of up to a
+     /// unit, the 16 MiB ones among them, lands in memory made ahead once the block-maker thread
      /// has made it, the take that ends a quiet second among them.
++    /// Active reserve unit target for `class`: on Android, `Private` keeps
++    /// [`PRIVATE_RESERVE_UNITS`] wholly free units while it holds live blocks (and 1 unit while
++    /// empty); `Shared` and non-Android hosts keep 1.
++    fn reserve_units(&self, class: MemoryClass) -> usize {
++        if cfg!(target_os = "android")
++            && matches!(class, MemoryClass::Private)
++            && self.shares[class.index()].in_use > 0
++        {
++            PRIVATE_RESERVE_UNITS
++        } else {
++            1
++        }
++    }
++
      fn whole(&self, class: MemoryClass) -> bool {
++        let want = self.reserve_units(class);
          (self.allocations[class.index()].iter())
 -            .any(|allocation| allocation.unit() && !allocation.retiring && allocation.live == 0)
 +            .filter(|allocation| allocation.unit() && !allocation.retiring && allocation.live == 0)
 +            .count()
-+            >= Self::reserve_units(class)
-+    }
-+
-+    /// Number of wholly free unit allocations kept ahead and protected from idle aging:
-+    /// 2 Private units on Android to absorb burst render-target takes without stalling on
-+    /// synchronous `vkAllocateMemory`, 1 everywhere else.
-+    fn reserve_units(class: MemoryClass) -> usize {
-+        if cfg!(target_os = "android") && matches!(class, MemoryClass::Private) {
-+            2
-+        } else {
-+            1
-+        }
++            >= want
      }
  
      /// The allocation of `class` whose memory is `memory`.
-@@ -2803,14 +2831,30 @@ impl State {
+@@ -2798,19 +2848,39 @@ impl State {
+     /// the device's life. Where `quiet`, the device is quiet ([`QUIET_NANOS`]): a class that holds
+     /// a block keeps its reserve, so the take that ends the quiet lands in memory made ahead, and
+     /// a class that holds none has no reserve, and the rule weighs every idle allocation of it.
+-    fn aging(&self, class: MemoryClass, quiet: bool) -> (Vec<(Stamp, vk::DeviceMemory)>, u64) {
++    fn aging(&self, class: MemoryClass, pass: Pass) -> (Vec<(Stamp, vk::DeviceMemory)>, u64) {
+         let index = class.index();
          let idle = (self.allocations[index].iter())
              .filter(|allocation| allocation.live == 0 && !allocation.retiring);
          let in_use = self.shares[index].in_use > 0;
 -        let reserve =
 -            (idle.clone().rfind(|allocation| allocation.unit())).filter(|_| !quiet || in_use);
-+        let want = if !quiet || in_use {
-+            Self::reserve_units(class)
-+        } else {
-+            0
++        let want = match pass {
++            Pass::Quiet if !in_use => 0,
++            Pass::Quiet | Pass::Short => 1,
++            Pass::At(_) => self.reserve_units(class),
 +        };
-+        let mut reserve_mems = Vec::with_capacity(want);
-+        let mut reserve_bytes = 0u64;
++        let mut reserved = [vk::DeviceMemory::null(); PRIVATE_RESERVE_UNITS];
++        let mut reserved_count = 0usize;
++        let mut reserved_bytes = 0u64;
 +        if want > 0 {
 +            for allocation in idle
 +                .clone()
 +                .rev()
 +                .filter(|allocation| allocation.unit())
-+                .take(want)
 +            {
-+                reserve_mems.push(allocation.memory);
-+                reserve_bytes += allocation.len;
++                if reserved_count >= want {
++                    break;
++                }
++                reserved[reserved_count] = allocation.memory;
++                reserved_count += 1;
++                reserved_bytes += allocation.len;
 +            }
 +        }
          let mut weighed: Vec<(Stamp, vk::DeviceMemory)> = idle
 -            .filter(|allocation| reserve.is_none_or(|reserve| reserve.memory != allocation.memory))
-+            .filter(|allocation| !reserve_mems.contains(&allocation.memory))
++            .filter(|allocation| !reserved[..reserved_count].contains(&allocation.memory))
              .map(|allocation| (allocation.idle_since, allocation.memory))
              .collect();
          weighed.sort_unstable_by_key(|&(since, _)| (since.at, since.events));
 -        (weighed, reserve.map_or(0, |reserve| reserve.len))
-+        (weighed, reserve_bytes)
++        (weighed, reserved_bytes)
      }
  
      /// Whether an allocation of the pool holds a block: the device holds a block of the pool (a
+@@ -2945,7 +3015,7 @@ pub(crate) fn buffer_alignment(device: &ash::Device) -> u64 {
+ /// limit refused it ([`Limit::HostMemory`]).
+ fn ahead(core: &Core, class: MemoryClass) -> Result<Allocation, Option<u64>> {
+     let started = crate::host_time();
+-    let mut allocation = match make_allocation(core, class, ALLOCATION_LEN, None) {
++    let mut allocation = match make_allocation(core, class, class.block_len(), None) {
+         Ok(allocation) => allocation,
+         Err(Error::Limit(Limit::HostMemory { held, .. })) => return Err(Some(held)),
+         Err(_) => return Err(None),
+@@ -3156,10 +3226,12 @@ pub(crate) fn run(core: Arc<Core>) {
+         // Quiet, the device keeps nothing ahead of need until its next event. A class whose last
+         // make the consumer's host-memory limit refused waits for the charge to fall below what
+         // that make met.
++        let short = asked > state.free_answered || state.inline_short > 0;
+         let charge = core.counters.live(Gauge::HostBytes);
+         let wanted = (MemoryClass::ALL.into_iter()).find(|&class| {
+             let index = class.index();
+             !quiet
++                && !short
+                 && !state.failed[index]
+                 && state.limited[index].is_none_or(|held| charge < held)
+                 && !state.whole(class)
+@@ -3194,7 +3266,7 @@ pub(crate) fn run(core: Arc<Core>) {
+         }
+         // The idle rule. Quiet, everything idle is due but the reserve of a class that holds a
+         // block; asked to free them now, every idle one but the reserves.
+-        let pass = match (quiet, asked > state.free_answered) {
++        let pass = match (quiet, short) {
+             (true, _) => Pass::Quiet,
+             (false, true) => Pass::Short,
+             (false, false) => Pass::At(Stamp { at: clock, events }),
+@@ -3532,6 +3604,27 @@ impl Drop for Freeing<'_> {
+ /// holds neither the pool's lock nor the work lock, which a step takes to learn what an allocation
+ /// given back under work waits for (`Wait::over`); each free, and its wait for the submit calls,
+ /// runs with the pool's lock dropped ([`idle_step`]).
++/// RAII guard marking an inline out-of-memory reclaim and retry in progress on [`Pool`].
++struct InlineShortGuard<'a>(&'a Pool);
++
++impl Drop for InlineShortGuard<'_> {
++    fn drop(&mut self) {
++        let mut state = self.0.lock();
++        state.inline_short -= 1;
++        if state.inline_short == 0 {
++            self.0.changed.notify_all();
++        }
++    }
++}
++
++impl Pool {
++    /// Marks an inline memory-pressure reclaim and retry in progress until the guard drops.
++    fn enter_inline_short(&self) -> InlineShortGuard<'_> {
++        self.lock().inline_short += 1;
++        InlineShortGuard(self)
++    }
++}
++
+ fn free_idle_inline(core: &Core) {
+     let _paced = Paced::here(core);
+     let mut state = core.pool.lock();
+@@ -3681,6 +3774,7 @@ pub(crate) unsafe fn allocate_spilling(
+         // The device tests' gate between the failure and the pass, where they set one.
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+         meet(&core.pool.failed);
++        let _inline_short = core.pool.enter_inline_short();
+         free_idle_inline(core);
+         if core.pool.await_frees(done) {
+             core.counters.count(Metric::AllocationRetries);
+@@ -4737,3 +4831,78 @@ pub(crate) fn free_all(core: &mut Core) {
+         free_allocation(core, allocation);
+     }
+ }
++
++#[cfg(test)]
++mod pool_reserve_tests {
++    use super::*;
++    use ash::vk::Handle;
++
++    #[test]
++    fn split_unit_sizes_short_reserve_and_inline_short_guard() {
++        assert_eq!(MemoryClass::Shared.block_len(), 16 << 20);
++        if cfg!(target_os = "android") {
++            assert_eq!(MemoryClass::Private.block_len(), 64 << 20);
++        } else {
++            assert_eq!(MemoryClass::Private.block_len(), 16 << 20);
++        }
++        let unit = MemoryClass::Private.block_len();
++        let pool = Pool::new(None, Counters::new(), 64 << 10, 64 << 10);
++        let make_unit = |n: u64, live: usize| {
++            let mut free = Ranges::new(unit);
++            let placed = if live > 0 {
++                assert_eq!(free.take(unit, 64 << 10), Some(0));
++                unit
++            } else {
++                0
++            };
++            Allocation {
++                id: AllocationId(n),
++                class: MemoryClass::Private,
++                memory: vk::DeviceMemory::from_raw(n),
++                buffer: vk::Buffer::from_raw(n),
++                address: n * unit,
++                len: unit,
++                mapping: None,
++                device_local: true,
++                spilled: false,
++                free,
++                live,
++                placed,
++                texture: false,
++                idle_since: Stamp::default(),
++                wait: Wait::Progress(0),
++                made: (0, 0),
++                retiring: false,
++                reused: false,
++                ahead: false,
++            }
++        };
++        let mut state = pool.lock();
++        state.push(make_unit(10, 0));
++        assert!(state.whole(MemoryClass::Private));
++        assert_eq!(state.aging(MemoryClass::Private, Pass::Short).0.len(), 0);
++        assert_eq!(state.aging(MemoryClass::Private, Pass::Quiet).0.len(), 1);
++        state.push(make_unit(11, 1));
++        state.push(make_unit(12, 0));
++        if cfg!(target_os = "android") {
++            assert_eq!(state.aging(MemoryClass::Private, Pass::At(Stamp::default())).1, 2 * unit);
++        } else {
++            assert_eq!(state.aging(MemoryClass::Private, Pass::At(Stamp::default())).1, unit);
++        }
++        let (short_list, short_kept) = state.aging(MemoryClass::Private, Pass::Short);
++        assert_eq!(short_kept, unit);
++        assert_eq!(short_list.len(), 1);
++        assert_eq!(short_list[0].1, vk::DeviceMemory::from_raw(10));
++        drop(state);
++
++        assert_eq!(pool.lock().inline_short, 0);
++        let g1 = pool.enter_inline_short();
++        assert_eq!(pool.lock().inline_short, 1);
++        let g2 = pool.enter_inline_short();
++        assert_eq!(pool.lock().inline_short, 2);
++        drop(g1);
++        assert_eq!(pool.lock().inline_short, 1);
++        drop(g2);
++        assert_eq!(pool.lock().inline_short, 0);
++    }
++}

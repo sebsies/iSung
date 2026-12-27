@@ -655,6 +655,9 @@ class Host {
         case gpulink::kSurfaceGone:
           rp.result = surface_gone(fd, static_cast<uint32_t>(rq.in[0]));
           break;
+        case gpulink::kLaunchBoost:
+          if (g_frame_hint) frame_hint_.notify_launch();
+          break;
         case gpulink::kEventExport:
         case gpulink::kEventImport:
         case gpulink::kMethod:

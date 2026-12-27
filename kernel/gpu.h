@@ -101,6 +101,9 @@ gpulink::SwapResult swap_surface(uint32_t surface, uint64_t since_ns, uint64_t p
                                  uint64_t wait_name, uint64_t wait_value, uint32_t timeout_ms,
                                  uint64_t signal_name, uint64_t signal_value);
 
+// Notifies gpu-host that a foreground app is starting cold so ADPF requests immediate headroom.
+void notify_launch();
+
 // ---- surfaces in place (with a host) -------------------------------------------------------------
 //
 // The GPU works on an IOSurface's own pages where they are bytes of the host's surface RAM, one

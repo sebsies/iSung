@@ -87,6 +87,10 @@ enum Op : uint32_t {
   // in[3..5] as kEventWait and in[6..7] as kEventSignal. out[0] is SwapResult.
   // An older host returns kIOReturnUnsupported before touching any event.
   kSwap = 15,
+
+  // Signals gpu-host that a foreground iOS app is cold-launching so ADPF requests
+  // immediate CPU/GPU headroom without waiting for the next compositor swap. Of no client.
+  kLaunchBoost = 16,
 };
 
 enum class SwapResult : uint64_t {

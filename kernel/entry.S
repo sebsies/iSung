@@ -333,6 +333,17 @@ idroid_guest_store32:
     ret
     .size idroid_guest_store32, .-idroid_guest_store32
 
+// int idroid_guest_load32_acq(const void* addr, uint32_t* out)
+// Fault-contained 32-bit acquire load on aligned guest memory; returns 0 or -1 on fault.
+    .globl idroid_guest_load32_acq
+    .type idroid_guest_load32_acq, %function
+idroid_guest_load32_acq:
+    ldar w2, [x0]
+    str  w2, [x1]
+    mov  w0, #0
+    ret
+    .size idroid_guest_load32_acq, .-idroid_guest_load32_acq
+
 // int idroid_guest_cas32(uint32_t* addr, uint32_t* expected, uint32_t desired)
 // Fault-contained 32-bit sequentially-consistent compare-exchange on guest memory.
 // Returns 1 on swap, 0 on mismatch (*expected updated), -1 on SIGSEGV/SIGBUS.

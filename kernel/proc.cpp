@@ -8,9 +8,11 @@
 #include "gpu.h"
 #include "hostlink.h"
 #include "identity.h"
+#include "launch_boost.h"
 #include "panel_clients.h"
 #include "iokit.h"
 #include "iosurface.h"
+#include "readahead.h"
 #include "torch.h"
 #include "wifi.h"
 
@@ -32,6 +34,7 @@
 #include <string_view>
 
 #include "commpage.h"
+#include "cpu_topo.h"
 #include "darwin.h"
 #include "ipc.h"
 #include "kevent.h"
@@ -57,6 +60,7 @@ namespace {
 namespace d = idroid::darwin;
 
 pid_t fork_guest() {
+  loader::stop_cache_prefetch();
   battery::before_fork();
   hostlink::battery_before_fork();
   hostlink::volume_before_fork();
@@ -68,12 +72,19 @@ pid_t fork_guest() {
   trap::necp_before_fork();
   gpu::before_fork();
   probes_before_fork();
-  pid_t child = ::fork();
-  const int saved_errno = errno;
+  pid_t child;
+  int saved_errno;
+  {
+    launch_boost::CloneGuard boost_guard;
+    child = ::fork();
+    saved_errno = errno;
+    boost_guard.after_fork(child == 0);
+  }
   probes_after_fork();
   if (child == 0) {
     shm::reset_after_fork();
     path::fork_child();
+    readahead::reset_launch_window();
   }
   gpu::after_fork(child == 0);
   trap::necp_after_fork();
@@ -421,6 +432,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   ipc::set_reclaim_buffer(0, 0);
   char resolved[path::kMax];
   record_exec_image(path_buf, resolved, sizeof resolved);
+  launch_boost::end();
   snprintf(g_exe_path, 1024, "%s", resolved);
   {
     // The host thread name shows the guest program in ps/top (15 characters).
@@ -437,6 +449,8 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   bsd_aio::reset();
   iosurface::reset();
   gpu::reset();
+  loader::stop_cache_prefetch();
+  readahead::reset_launch_window();
   loader::reset_and_map_shared_cache(loader::shared_cache_dir());
   commpage::install();
   loader::Image exe;
@@ -496,8 +510,23 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   threads::GuestRegs r{};
   r.pc = dyld.entry;
   r.sp = sp;
+  if (readahead::should_prefetch_app(resolved, spawned_as_app())) {
+    readahead::begin_launch_window();
+    loader::start_cache_prefetch();
+  }
+  if (launch_boost::should_boost(resolved, spawned_as_app())) {
+    launch_boost::begin_with(cpu_topo::info());
+    gpu::notify_launch();
+  }
   idroid_enter_guest_regs(&r.x[0]);
 }
+
+// The process type of this process's spawn (psa_apptype & POSIX_SPAWN_PROC_TYPE_MASK, 0x0f00):
+// 0x100 an app, 0x200 an app that launched in the background (TAL), 0x300 to 0x700 daemons and
+// drivers. A fork's child and a spawn that names none keep it.
+static uint32_t g_proc_type = 0;
+
+bool spawned_as_app() { return g_proc_type == 0x100 || g_proc_type == 0x200; }
 
 // The host thread that ends this process, 0 while it lives. What on_exit() takes apart, the other
 // threads still use until the host has ended them: a wait of theirs would return that its semaphore
@@ -853,6 +882,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   if (access(hpath, X_OK) != 0) return trap::Sys::fail(d::err(errno));
 
   short flags = 0;
+  uint32_t spawn_proc_type = 0;
   uint64_t fa = 0, pa = 0;
   uint32_t sigdefault = 0;
   uint32_t sigmask = 0;
@@ -920,11 +950,16 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
            persona[2], persona[3]);
     }
     if (attr) {
-      // Darwin _posix_spawnattr: psa_flags (+0), psa_sigdefault (+4), psa_sigmask (+8), psa_pgroup (+12).
+      // Darwin _posix_spawnattr: psa_flags (+0), psa_sigdefault (+4), psa_sigmask (+8), psa_pgroup (+12),
+      // psa_apptype (+36, masked by POSIX_SPAWN_PROC_TYPE_MASK 0x0f00).
       memcpy(&flags, reinterpret_cast<void*>(attr), 2);
       memcpy(&sigdefault, reinterpret_cast<uint8_t*>(attr) + 4, 4);
       memcpy(&sigmask, reinterpret_cast<uint8_t*>(attr) + 8, 4);
       memcpy(&spawn_pgroup, reinterpret_cast<uint8_t*>(attr) + 12, 4);
+      if (desc[0] >= 40 && vm::range_in_guest(attr, 40)) {
+        memcpy(&spawn_proc_type, reinterpret_cast<uint8_t*>(attr) + 36, 4);
+        spawn_proc_type &= 0x0f00u;
+      }
     }
   }
   bool setexec = flags & 0x40;
@@ -1212,6 +1247,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     guest_signals_set_mask(current_thread(), sigmask);
   }
   if (setexec) note_exec();
+  if (spawn_proc_type) g_proc_type = spawn_proc_type;
   trap::necp_reset(trap::NecpReset::Exec);
   exec_image(gpath, argv, envp);
 }

@@ -1150,6 +1150,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if ((e = d::app_bundle_denies(hp, proc::cred().euid, proc::cred().egid, true))) { *out = Sys::fail(e); return true; }
       ILOG(kLoad, "rmdir %s by pid %d", hp, proc::self_pid());
       *out = host(rmdir(hp));
+      if (!out->err) path::maybe_invalidate_sys_cache_host(hp);
       return true;
     case B_unlink: case B_unlinkat: {
       bool isat = n == B_unlinkat;
@@ -1159,6 +1160,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       bool rmd = isat && (a[2] & d::AT_REMOVEDIR_);
       if (rmd) ILOG(kLoad, "rmdir %s by pid %d", hp, proc::self_pid());
       *out = host(rmd ? rmdir(hp) : path::unlink_file(hp));
+      if (!out->err) path::maybe_invalidate_sys_cache_host(hp);
       return true;
     }
     case B_rename: case B_renameat: case B_renameatx_np: {
@@ -1176,6 +1178,10 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       unsigned lf = (fl & 0x2 ? 2u : 0u) | (fl & 0x4 ? 1u : 0u);
       if (fl & ~(0x6u | 0x10u)) ILOG(kMissing, "renameatx_np flags %#x", fl);
       *out = host(lf ? syscall(SYS_renameat2, AT_FDCWD, hp, AT_FDCWD, hp2, lf) : rename(hp, hp2));
+      if (!out->err) {
+        path::maybe_invalidate_sys_cache_host(hp);
+        path::maybe_invalidate_sys_cache_host(hp2);
+      }
       return true;
     }
     case B_symlink: case B_symlinkat: {
@@ -1184,6 +1190,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if ((e = at(fd, lp, false, hp))) { *out = Sys::fail(e); return true; }
       if (d::is_macos_sealed_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
       *out = host(symlink(gstr(target), hp));
+      if (!out->err) path::maybe_invalidate_sys_cache_host(hp);
       return true;
     }
     case B_link: case B_linkat: {
@@ -1197,6 +1204,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         e = path::link_fallback(hp, hp2, errno);
         *out = e ? Sys::fail(d::err(e)) : Sys::ok();
       }
+      if (!out->err) path::maybe_invalidate_sys_cache_host(hp2);
       return true;
     }
     case B_chmod_extended: {

@@ -48,3 +48,6 @@ Lower-threadgroup-global-addresses-on-phi-edges.patch
 Android-keep-idle-GPU-memory-allocations-warm-longer.patch
 Android-allow-dynamically-verified-non-coherent-host.patch
 Runtime-split-instanced-framebuffer-fetch-draws-with.patch
+Runtime-use-a-second-Vulkan-queue-for-presenting-on-.patch
+Runtime-add-bounded-in-memory-cache-for-decoded-tran.patch
+Runtime-persist-hot-render-record-manifest-and-prelo.patch
