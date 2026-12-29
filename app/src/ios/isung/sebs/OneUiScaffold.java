@@ -24,6 +24,7 @@ import android.widget.TextView;
  * floating glass bottom dock/search/navigation capsule, and edge-to-edge WindowInsets handling.
  */
 final class OneUiScaffold extends FrameLayout {
+    private final Activity activity;
     private final Ui ui;
     private final boolean edgeToEdge;
 
@@ -55,13 +56,10 @@ final class OneUiScaffold extends FrameLayout {
 
     OneUiScaffold(Activity activity, Ui ui, boolean edgeToEdge) {
         super(activity);
+        this.activity = activity;
         this.ui = ui;
         this.edgeToEdge = edgeToEdge;
         setBackgroundColor(ui.bg);
-
-        if (edgeToEdge) {
-            OneUi.applyEdgeToEdge(activity);
-        }
 
         // Layer 1: Scroll container extending under floating bars and scrims.
         scroll = new ScrollView(activity);
@@ -182,6 +180,15 @@ final class OneUiScaffold extends FrameLayout {
             installInsetsListener();
         } else {
             applyLayoutMetrics();
+        }
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (edgeToEdge) {
+            OneUi.applyEdgeToEdge(activity);
+            requestApplyInsets();
         }
     }
 
