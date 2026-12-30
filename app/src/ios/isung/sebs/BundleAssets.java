@@ -29,6 +29,12 @@ final class BundleAssets {
         void chmod(File f, int mode) throws IOException;
     }
 
+    interface Flush {
+        void flush(FileOutputStream out) throws IOException;
+    }
+
+    static Flush flush = out -> out.getFD().sync();
+
     static int install(File archive, String prefix, File to, boolean executableFiles) throws IOException {
         return install(archive, prefix, to, executableFiles, BundleAssets::setPosixMode);
     }
@@ -65,11 +71,17 @@ final class BundleAssets {
                 }
                 // A new file, not the old one written over: a process that has it mapped keeps its own.
                 File fresh = new File(f.getPath() + ".new");
-                try (OutputStream out = new FileOutputStream(fresh)) {
-                    out.write(bytes);
+                try {
+                    try (FileOutputStream out = new FileOutputStream(fresh)) {
+                        out.write(bytes);
+                        flush.flush(out);
+                    }
+                    chmod.chmod(fresh, mode);
+                    if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
+                } catch (IOException ex) {
+                    fresh.delete();
+                    throw ex;
                 }
-                chmod.chmod(fresh, mode);
-                if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
             }
         }
         return files;

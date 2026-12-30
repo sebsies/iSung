@@ -40,6 +40,7 @@
 #include "kevent.h"
 #include "loader.h"
 #include "log.h"
+#include "mig.h"
 #include "path.h"
 #include "shm.h"
 #include "signals.h"
@@ -85,6 +86,7 @@ pid_t fork_guest() {
     shm::reset_after_fork();
     path::fork_child();
     readahead::reset_launch_window();
+    mig::reset_task_mem_cache();
   }
   gpu::after_fork(child == 0);
   trap::necp_after_fork();

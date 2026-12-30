@@ -65,4 +65,8 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
 // and BSD syscall 534 memorystatus_available_memory / os_proc_available_memory).
 uint64_t self_limit_bytes_remaining();
 
+// Clears read_task_mem's self-query cache and lock in a fork() child so a lock held by
+// another thread in the parent cannot deadlock or pin stale stats in the child.
+void reset_task_mem_cache();
+
 }  // namespace idroid::mig

@@ -111,7 +111,31 @@ public final class BundleAssetsTest {
             check(BundleAssets.install(apk, "assets/does-not-exist/", missing, false) == 0);
             check(!missing.exists());
 
-            System.out.println("BundleAssetsTest passed: fresh, upgrade 0700/0600 repair, macOS layout, clip exec, traversal");
+            // 6. Bytes are flushed before rename, and a failed flush leaves no destination or temp file.
+            BundleAssets.Flush realFlush = BundleAssets.flush;
+            Path flushed = tmp.resolve("flushed");
+            long[] calls = {0, 0};
+            BundleAssets.flush = out -> {
+                calls[0]++;
+                calls[1] = out.getChannel().position();
+                check(!Files.exists(flushed.resolve("Info.plist")));
+                throw new IOException("flush failed");
+            };
+            try {
+                BundleAssets.install(apk, "assets/reims-graphics.bundle/", flushed.toFile(), false);
+                throw new AssertionError("expected flush IOException");
+            } catch (IOException expected) {
+                check(calls[0] == 1 && calls[1] == plist.length);
+                check(!Files.exists(flushed.resolve("Info.plist")));
+                String[] left = flushed.toFile().list();
+                check(left != null && left.length == 0);
+            } finally {
+                BundleAssets.flush = realFlush;
+            }
+            check(BundleAssets.install(apk, "assets/reims-graphics.bundle/", flushed.toFile(), false) == 2);
+            check(Files.exists(flushed.resolve("Info.plist")));
+
+            System.out.println("BundleAssetsTest passed: fresh, upgrade 0700/0600 repair, macOS layout, clip exec, traversal, flush");
         } finally {
             deleteTree(tmp);
         }

@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sebs_ <171742716+sebsies@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 16:50:36 +0000
+Subject: [PATCH] Runtime: skip m2v-form helper thread when pipeline creations
+ are already active
+
+Signed-off-by: sebs_ <171742716+sebsies@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/render.rs | 40 ++++++++++++++++-------
+ 1 file changed, 29 insertions(+), 11 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index 93739183631e2c18de4ec0e9bb81c63700cefef1..9134b2d9659c0c87058041eb55535d476d80c1bf 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -3087,18 +3087,24 @@ impl RenderCompiled {
+             let make = || self.formed(|| self.make_twinned(class, raster, !inputs));
+             self.ahead(cells, (class, raster), make)
+         };
+-        let (made, other) = std::thread::scope(|scope| {
+-            let helper =
+-                (std::thread::Builder::new().name("m2v-form".into())).spawn_scoped(scope, other);
++        let spawn_helper = self.core.caches.creating() == 0 || self.meeting_held();
++        let (made, other) = if spawn_helper {
++            std::thread::scope(|scope| {
++                let helper = (std::thread::Builder::new().name("m2v-form".into()))
++                    .spawn_scoped(scope, other);
++                let made = self.formed(|| self.make_twinned(class, raster, inputs));
++                let other = match helper {
++                    Ok(helper) => {
++                        (helper.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
++                    }
++                    Err(_) => other(),
++                };
++                (made, other)
++            })
++        } else {
+             let made = self.formed(|| self.make_twinned(class, raster, inputs));
+-            let other = match helper {
+-                Ok(helper) => {
+-                    (helper.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+-                }
+-                Err(_) => other(),
+-            };
+-            (made, other)
+-        });
++            (made, other())
++        };
+         match (made, other) {
+             (Ok(made), Ok(())) => Ok(made),
+             (Ok(made), Err(error)) => {
+@@ -3109,6 +3115,18 @@ impl RenderCompiled {
+         }
+     }
+ 
++    /// Whether the test synchronization hook [`Meeting`] is active for this content.
++    fn meeting_held(&self) -> bool {
++        #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++        {
++            self.meeting.held.load(Relaxed)
++        }
++        #[cfg(not(all(test, any(m2v_gpu, m2v_cpu_icd))))]
++        {
++            false
++        }
++    }
++
+     /// `make`, one form's make of a make of both ([`make_formed`](Self::make_formed)), for the
+     /// device tests met by the other form's where the content's `Meeting` is held.
+     fn formed<T>(&self, make: impl FnOnce() -> T) -> T {

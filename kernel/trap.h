@@ -83,6 +83,7 @@ void init_status_lock();
 void init_ino_cache();
 void record_inode_path(int32_t fsid, uint64_t ino, const char* guest_path, bool listed = false);
 void note_inode_path(int32_t fsid, uint64_t ino, const char* guest_path);
+void record_dir_path(int32_t fsid, uint64_t ino, const char* guest_path);
 bool lookup_inode_path(int32_t fsid, uint64_t ino, char* out, size_t cap);
 bool lookup_local_inode_path(int32_t fsid, uint64_t ino, char* out, size_t cap);
 bool find_inode_path(int32_t fsid, uint64_t ino, char* out, size_t cap);

@@ -67,6 +67,10 @@ adb shell "sh $M/kill-fast.sh; host() { grep -q gpu-host /proc/\$1/cmdline 2>/de
 # buffers over 16.7 ms in two runs, all but one of them with such a kernel; 33 and 31 with the
 # render passes, the same picture.
 GPU="--gpu $SOCKET --gpu-not cameracaptured --system-env CA_DISABLE_PRECOMPILED_PIPELINES=1 --system-env CA_DISABLE_COMPRESSED_CG_IMAGES=1 --system-env RB_DISABLE_GPU=1 --system-env CA_DISABLE_COMPUTE_BLUR=1 --system-env CA_DISABLE_BACKDROP_COMPUTE=1 --system-env CA_DISABLE_COMPUTE_COPY_BASE_MIP=1 --system-env CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1"
+# Keep SDR EDR headroom at 1.0 (prevents LCD panels without DeviceTree EDR keys from dimming
+# SDR UI during HDR media) and disable Apple DCP display-pipeline pre-compensation (absent in
+# iDroid's linear scanout, otherwise lifting HDR-to-SDR shadows).
+GPU="$GPU --system-env CA_DISPLAY_EDR_HEADROOM=1.0 --system-env CA_DISABLE_HDR_DISPLAY_COMPENSATION=1"
 if [ "${1:-}" = --sw ]; then GPU=; shift; fi
 # iOS draws as often as this device's screen refreshes at its fastest (REFRESH=60 for the
 # rate a phone of this model has): with the GPU, where a frame is cheap enough for it.

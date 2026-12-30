@@ -51,3 +51,8 @@ Runtime-split-instanced-framebuffer-fetch-draws-with.patch
 Runtime-use-a-second-Vulkan-queue-for-presenting-on-.patch
 Runtime-add-bounded-in-memory-cache-for-decoded-tran.patch
 Runtime-persist-hot-render-record-manifest-and-prelo.patch
+Runtime-release-a-full-command-pool-s-memory-on-Arm-.patch
+Runtime-choose-the-zero-source-memory-type-from-its-.patch
+Runtime-persist-render-records-for-draw-bound-varian.patch
+Runtime-persist-and-pre-warm-observed-line-and-point.patch
+Runtime-skip-m2v-form-helper-thread-when-pipeline-cr.patch

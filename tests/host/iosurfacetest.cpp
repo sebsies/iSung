@@ -601,6 +601,13 @@ int main() {
       return static_cast<uint32_t>(iosurface::trap(9, a));
     };
     if (state) {
+      auto read_st_word = [&](uint64_t off) {
+        uint32_t w = 0;
+        memcpy(&w, reinterpret_cast<const uint8_t*>(state + off), 4);
+        return w;
+      };
+      check(read_st_word(0x20) == 1 && read_st_word(0x28) == 8,
+            "fresh surface exposes empty dict size before any bulk write");
       const auto* at = reinterpret_cast<const uint8_t*>(state + 0x34);  // where clients read them
       check(set(1, 0x4000 | 0x8) == 0 && at[100] == 1 && at[56] == 1, "attachments set on a surface are in its state page");
       check(take(id, 0x4000) == 0 && at[100] == 0 && at[56] == 1, "one taken away is zero again, the other stays");
@@ -686,7 +693,7 @@ int main() {
                     std::string::npos,
             "SharedB stays intact after removing SharedA");
       check(kv_get(id, "", reply) == 0 && reply.size() > 20, "selector 10 empty key returns all attachments dict");
-      check(kv_remove(id, "", reply) == 0 && st_word(0x28) == 0, "selector 11 empty key clears all and zeros size");
+      check(kv_remove(id, "", reply) == 0 && st_word(0x28) == 8, "selector 11 empty key clears all and keeps 8B empty dict size");
       // Leave one key present before trap(5) so rmdir(g_shm_dir) verifies drop_global unlinks ios-<id>-kv.
       check(iosurface::method(9, {}, set1, nullptr, out, reply) == 0 && at[100] == 3,
             "KV re-set before release leaves bulk attachment intact");

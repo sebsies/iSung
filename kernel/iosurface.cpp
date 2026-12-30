@@ -1085,7 +1085,13 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       uint64_t rid = 0x100001000ull + id;
       memcpy(reinterpret_cast<void*>(l.addr + kStRegistryId), &rid, 8);
       *reinterpret_cast<uint8_t*>(l.addr + kStDisplayable) = 1;
+      // QuartzCore's HDRProcessorRun and other callers pass IOSurfaceCopyAllValues directly to
+      // CFDictionaryGetValue without a NULL check; real XNU always returns a non-NULL dictionary
+      // (at minimum an empty 8-byte OSSerializeBinary dict), whereas IOSurfaceClientCopyAllValues
+      // returns NULL whenever kStAttachSize is 0.
       word(l, kStSeed)->store(1);
+      word(l, kStAttachSeed)->store(1);
+      word(l, kStAttachSize)->store(8);
       reply(p, id, l, struct_out);
       ILOG(kMissing, "IOSurface create id %u %llux%llu fmt %#x planes %u size %#llx at %#llx", id,
            (unsigned long long)p.width, (unsigned long long)p.height, p.pixel_format, p.plane_count,
@@ -1279,7 +1285,7 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
         if (have_local) {
           uint32_t cur = word(l, kStAttachSeed)->load();
           seed = (cur | 1u) + 2u;
-          word(l, kStAttachSize)->store(entries.empty() ? 0u : static_cast<uint32_t>(dict_blob.size()));
+          word(l, kStAttachSize)->store(entries.empty() ? 8u : static_cast<uint32_t>(dict_blob.size()));
           word(l, kStAttachSeed)->store(seed);
         }
       }

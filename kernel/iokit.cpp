@@ -30,6 +30,7 @@
 #include <utility>
 #include <vector>
 
+#include "backlight.h"
 #include "battery.h"
 #include "commpage.h"
 #include "gen/island_phones.inc"
@@ -947,6 +948,42 @@ void size_disk() {
   }
 }
 
+std::string backlight_file() { return std::string(path::root()) + "/../backlight"; }
+
+void keep_backlight(const Value& display) {
+  const Value* nits = display.get("NitsPhysical");
+  const Value* brightness = display.get("Brightness");
+  if (!nits || !brightness || nits->t != Value::kNumber || brightness->t != Value::kNumber) return;
+  static backlight::Keeper keeper;
+  backlight::Level now;
+  if (!backlight::level_of(nits->real(), brightness->real(), &now)) return;
+  if (!keeper.keep(backlight_file().c_str(), now))
+    ILOG(kMissing, "backlight: level not kept: errno %d", errno);
+}
+
+// Puts the level last in use in place of the registry's, which is the middle of the range.
+void restore_backlight() {
+  backlight::Level level;
+  if (!backlight::kept(backlight_file().c_str(), &level)) return;
+  const auto entry = [](Value* v, const char* key) -> Value* {
+    if (v && v->t == Value::kDict)
+      for (auto& kv : v->dict)
+        if (kv.first == key) return &kv.second;
+    return nullptr;
+  };
+  const auto put = [&](Value* param, uint64_t v) {
+    const Value* least = entry(param, "min");
+    const Value* most = entry(param, "max");
+    if (least && most && v >= least->num && v <= most->num) set_prop(*param, "value", make_num(v));
+  };
+  for (auto& n : g_nodes) {
+    if (n.cls != "AppleARMBacklight") continue;
+    Value* params = entry(&n.props, "IODisplayParameters");
+    put(entry(params, "BrightnessMilliNits"), level.milli_nits);
+    put(entry(params, "brightness"), level.brightness);
+  }
+}
+
 // Exposes the device-tree root as IOPlatformExpertDevice in both IODeviceTree and IOService
 // planes (matching XNU's platform expert device node) and populates IOPlatformSerialNumber
 // and DeviceTree serial-number on both IOPlatformExpertDevice and AppleARMPE. libMobileGestalt
@@ -1090,6 +1127,7 @@ void load() {
   sync_display_timing();
   configure_platform();
   size_disk();
+  restore_backlight();
   add_virtual_services();
   for (size_t i = 0; i < g_nodes.size() && g_battery < 0; ++i)
     if (conforms(g_nodes[i], "IOPMPowerSource")) g_battery = static_cast<int>(i);
@@ -2621,6 +2659,10 @@ void motion_properties(int node, const Request& rq) {
   Value v;
   if (!vm::range_in_guest(addr, size) || !parse_matching(std::string(reinterpret_cast<const char*>(addr), size), &v))
     return;
+  if (g_nodes[node].cls == "AppleARMBacklight") {
+    if (const Value* display = v.get("DisplayBrightness")) keep_backlight(*display);
+    return;
+  }
   const Value* interval = v.get("ReportInterval");
   if (!interval || interval->t != Value::kNumber) return;
   const MotionSensor* m = motion_sensor_of(node);
@@ -3486,7 +3528,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       }
       if (rq.id == 2828 || rq.id == 2821) {
         const int n = rq.id == 2828 ? node : conn ? conn->node : -1;
-        if (n >= 0 && conforms(g_nodes[n], "IOHIDEventService")) motion_properties(n, rq);
+        if (n >= 0 && (conforms(g_nodes[n], "IOHIDEventService") || g_nodes[n].cls == "AppleARMBacklight"))
+          motion_properties(n, rq);
         out.u32(0);  // result
       }
       return true;

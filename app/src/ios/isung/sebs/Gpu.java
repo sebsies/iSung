@@ -561,15 +561,7 @@ final class Gpu {
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
     private static List<String> options(Context c, File home, boolean small, boolean enableCamera) {
         List<String> o = serviceOptions(home, false, enableCamera);
-        if (Device.current(c) != Device.MAC) {
-            Collections.addAll(o, "--system-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
-                    "--system-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1");
-        }
-        Collections.addAll(o, "--system-env", "RB_DISABLE_GPU=1",
-                "--system-env", "CA_DISABLE_COMPUTE_BLUR=1",
-                "--system-env", "CA_DISABLE_BACKDROP_COMPUTE=1",
-                "--system-env", "CA_DISABLE_COMPUTE_COPY_BASE_MIP=1",
-                "--system-env", "CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1");
+        addRenderingEnvironment(o, Device.current(c));
         // iOS draws as often as this screen refreshes, up to the rate the system allows.
         // The fastest advertised mode can be above that (a 165 Hz mode on a panel capped
         // at 120 Hz): asking for it makes SurfaceFlinger repeat and drop frames unevenly.
@@ -588,6 +580,28 @@ final class Gpu {
         if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
         return o;
+    }
+
+    static void addRenderingEnvironment(List<String> o, Device device) {
+        if (device != Device.MAC) {
+            Collections.addAll(o, "--system-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
+                    "--system-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1");
+        }
+        // iOS/iPadOS boots present SDR (ADATASPACE_SRGB) directly to Android with no Apple DCP
+        // hardware display-pipeline compensation LUT: pin EDR headroom to 1.0 (LCD panels like
+        // iPad14,1 lack DeviceTree EDRPotentialHeadroom/EDRReferenceHeadroom keys and otherwise
+        // climb above 1.0 during HDR media, dimming SDR UI by 1/headroom) and disable HDR
+        // display-pipeline pre-compensation so HDRProcessing does not burn an uninverted shadow
+        // lift into SDR tone-mapped frames.
+        if (device.ios()) {
+            Collections.addAll(o, "--system-env", "CA_DISPLAY_EDR_HEADROOM=1.0",
+                    "--system-env", "CA_DISABLE_HDR_DISPLAY_COMPENSATION=1");
+        }
+        Collections.addAll(o, "--system-env", "RB_DISABLE_GPU=1",
+                "--system-env", "CA_DISABLE_COMPUTE_BLUR=1",
+                "--system-env", "CA_DISABLE_BACKDROP_COMPUTE=1",
+                "--system-env", "CA_DISABLE_COMPUTE_COPY_BASE_MIP=1",
+                "--system-env", "CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1");
     }
 
     /**

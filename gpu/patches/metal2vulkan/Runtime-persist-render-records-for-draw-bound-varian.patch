@@ -1,0 +1,190 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sebs_ <171742716+sebsies@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 16:49:48 +0000
+Subject: [PATCH] Runtime: persist render records for draw-bound variants
+
+Signed-off-by: sebs_ <171742716+sebsies@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/render.rs     | 64 ++++++++++++---
+ .../src/tests/main_cells.rs                   | 80 +++++++++++++++++++
+ 2 files changed, 133 insertions(+), 11 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index 938265ef9e102faca8805af0e4bf67fbd44f3a26..be78eef4597513d4dfaf04edb04fed7eb6837a97 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -1474,18 +1474,25 @@ impl crate::Device {
+                 }
+                 let made = (|| -> Result<Arc<RenderCompiled>, Error> {
+                     let budget = Budget::standard();
+-                    let content = key.pipeline.digest();
+-                    // A content for a pass's 2D arrays or for its draws' bindings has no record of
+-                    // its own.
++                    let base = key.pipeline.digest();
++                    // A state's own content keeps its record under the descriptor digest; a content
++                    // for 2D arrays, draw bindings, storage-image aliases, or chroma/two-plane
++                    // decoding hashes those inputs with a separate domain tag so it never collides
++                    // with an own record and still skips encode-time specialization.
+                     let own = (arrays, words, aliases.any(), chroma.any()) == (0, 0, false, false);
+-                    let record = match own {
+-                        true => recorded(core, descriptor, content),
+-                        false => None,
++                    let variant_digest: Hash256;
++                    let content = if own {
++                        base
++                    } else {
++                        variant_digest =
++                            variant_record_digest(base, arrays, words, aliases, chroma);
++                        &variant_digest
+                     };
++                    let record = recorded(core, descriptor, content);
+                     let made_for: MadeFor = (arrays, words, aliases.clone(), chroma);
+-                    // The lowerings a record names, or those made now, which a content of its own
+-                    // keeps in its record, its no inputs form's fragment lowering with them where
+-                    // it needs one ([`Bare`]).
++                    // The lowerings a record names, or those made now, kept in its record, its no
++                    // inputs form's fragment lowering with them where it needs one ([`Bare`]) and
++                    // uses the same lowered vertex module.
+                     let (lowered, bare, mut lowerings, kept) = match record {
+                         Some((lowered, bare, lowerings)) => (lowered, bare, lowerings, true),
+                         None => {
+@@ -1508,10 +1515,12 @@ impl crate::Device {
+                             let inputs = (false, false);
+                             let (bare, made) =
+                                 lowered_content(core, descriptor, &made_for, inputs, &budget)?;
+-                            (lowerings.bare, bared) = (made.fragment, true);
++                            if made.vertex == lowerings.vertex {
++                                (lowerings.bare, bared) = (made.fragment, true);
++                            }
+                             Ok(bare)
+                         })?;
+-                    if own && (!kept || bared) {
++                    if !kept || bared {
+                         cache::keep_record(core, content, &lowerings);
+                     }
+                     Ok((core.kernels).keep_render(key, Arc::new(compiled), &core.counters))
+@@ -4227,3 +4236,36 @@ impl crate::kept::Handle for RenderPipelineState {
+         Arc::as_ptr(&object.inner) as *const () as usize
+     }
+ }
++
++/// Record digest for a non-`own` render content (one with 2D array fetches, word-bound buffers,
++/// storage-image aliases, or chroma/two-plane decoding), distinct from the descriptor's own
++/// record digest.
++pub(crate) fn variant_record_digest(
++    base: &Hash256,
++    arrays: u8,
++    words: u64,
++    aliases: &Aliases,
++    chroma: Chroma,
++) -> Hash256 {
++    use sha2::{Digest, Sha256};
++    let mut hasher = Sha256::new();
++    hasher.update(b"render-variant-v1");
++    hasher.update(base);
++    hasher.update([arrays]);
++    hasher.update(words.to_le_bytes());
++    for table in &aliases.slots {
++        hasher.update((table.len() as u32).to_le_bytes());
++        for &(slot, form) in table {
++            hasher.update(slot.to_le_bytes());
++            let encoded = format!("{form:?}");
++            hasher.update((encoded.len() as u32).to_le_bytes());
++            hasher.update(encoded.as_bytes());
++        }
++    }
++    hasher.update(chroma.slots[0].to_le_bytes());
++    hasher.update(chroma.slots[1].to_le_bytes());
++    hasher.update(chroma.planes[0].to_le_bytes());
++    hasher.update(chroma.planes[1].to_le_bytes());
++    hasher.update([u8::from(chroma.handles), u8::from(chroma.plane_handles)]);
++    hasher.finalize().into()
++}
+diff --git a/crates/metal2vulkan-runtime/src/tests/main_cells.rs b/crates/metal2vulkan-runtime/src/tests/main_cells.rs
+index 6527e48844a2acb16587c6b63fd1e5c49d88972d..dabbce7c07a4a91228b2f77b0f7486fe550b3e38 100644
+--- a/crates/metal2vulkan-runtime/src/tests/main_cells.rs
++++ b/crates/metal2vulkan-runtime/src/tests/main_cells.rs
+@@ -141,3 +141,83 @@ fn a_draw_that_waited_for_a_make_that_failed_makes_the_pipeline_itself() {
+         "the second draw's wait, at its own site; the failed make's none"
+     );
+ }
++
++#[test]
++fn variant_record_digest_distinguishes_every_input() {
++    use crate::kernel_map::{Aliases, Chroma};
++    use crate::render::variant_record_digest;
++    use crate::texture::AliasForm;
++    use metal2vulkan::metal::format::ExtendedRange;
++
++    let base = [0x42u8; 32];
++    let other_base = [0x43u8; 32];
++    let empty_aliases = Aliases::default();
++    let frag_alias = Aliases {
++        slots: [
++            Vec::new(),
++            vec![(3, AliasForm::Codes(ExtendedRange::Bgra10 { srgb: false }))],
++        ],
++    };
++    let clean_chroma = Chroma::default();
++
++    let d_empty = variant_record_digest(&base, 0, 0, &empty_aliases, clean_chroma);
++    assert_ne!(d_empty, base, "domain tag separates variant from base");
++    assert_eq!(
++        d_empty,
++        variant_record_digest(&base, 0, 0, &empty_aliases, clean_chroma),
++        "deterministic"
++    );
++
++    let cases = [
++        variant_record_digest(&other_base, 0, 0, &empty_aliases, clean_chroma),
++        variant_record_digest(&base, 1, 0, &empty_aliases, clean_chroma),
++        variant_record_digest(&base, 0, 1 << 32, &empty_aliases, clean_chroma),
++        variant_record_digest(&base, 0, 0, &frag_alias, clean_chroma),
++        variant_record_digest(
++            &base,
++            0,
++            0,
++            &empty_aliases,
++            Chroma {
++                slots: [1, 0],
++                ..clean_chroma
++            },
++        ),
++        variant_record_digest(
++            &base,
++            0,
++            0,
++            &empty_aliases,
++            Chroma {
++                planes: [0, 8],
++                ..clean_chroma
++            },
++        ),
++        variant_record_digest(
++            &base,
++            0,
++            0,
++            &empty_aliases,
++            Chroma {
++                handles: true,
++                ..clean_chroma
++            },
++        ),
++        variant_record_digest(
++            &base,
++            0,
++            0,
++            &empty_aliases,
++            Chroma {
++                plane_handles: true,
++                ..clean_chroma
++            },
++        ),
++    ];
++    for (i, a) in cases.iter().enumerate() {
++        assert_ne!(*a, d_empty, "case {i} differs from empty");
++        for (j, b) in cases.iter().enumerate().skip(i + 1) {
++            assert_ne!(*a, *b, "cases {i} and {j} are distinct");
++        }
++    }
++}

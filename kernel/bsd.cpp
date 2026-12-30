@@ -993,7 +993,10 @@ Sys do_getdirentries64(const uint64_t* a) {
       char g[path::kMax];
       int k = snprintf(g, sizeof g, "%s/%.*s", strcmp(dir, "/") ? dir : "", static_cast<int>(e.namlen),
                        e.name);
-      if (k > 0 && k < static_cast<int>(sizeof g)) note_inode_path(fsid, e.ino, g);
+      if (k > 0 && k < static_cast<int>(sizeof g)) {
+        note_inode_path(fsid, e.ino, g);
+        if (e.type == DT_DIR) record_dir_path(fsid, e.ino, g);
+      }
     }
   }
   return Sys::ok(static_cast<uint64_t>(n));
